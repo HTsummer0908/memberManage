@@ -264,18 +264,38 @@ fun TrendChartCard(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            Row(modifier = Modifier.fillMaxWidth()) {
-                points.forEachIndexed { index, point ->
-                    val isSelected = index == selectedBarIndex
-                    Text(
-                        text = point.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        modifier = Modifier.weight(1f)
-                    )
+            if (selectedPeriod == TrendPeriod.MONTH && points.size >= 5) {
+                val labelIndices = listOf(0, 7, 14, 21, points.lastIndex)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    labelIndices.forEach { idx ->
+                        val p = points[idx]
+                        val text = if (idx == points.lastIndex) "今天" else p.tooltipLabel
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (idx == selectedBarIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = if (idx == selectedBarIndex) FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 1
+                        )
+                    }
+                }
+            } else {
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    points.forEachIndexed { index, point ->
+                        val isSelected = index == selectedBarIndex
+                        Text(
+                            text = point.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
