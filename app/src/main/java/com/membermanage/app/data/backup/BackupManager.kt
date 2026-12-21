@@ -1,0 +1,265 @@
+package com.membermanage.app.data.backup
+
+import androidx.room.withTransaction
+import com.membermanage.app.data.local.AppDatabase
+import com.membermanage.app.data.local.entity.BillingConfigEntity
+import com.membermanage.app.data.local.entity.MemberEntity
+import com.membermanage.app.data.local.entity.PriceRuleEntity
+import com.membermanage.app.data.local.entity.TransactionEntity
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+@Serializable
+data class AccountBackupPayload(
+    val schemaVersion: Int = 1,
+    val exportedAt: Long,
+    val accountUsername: String,
+    val accountDisplayName: String,
+    val members: List<BackupMember>,
+    val billingConfigs: List<BackupBillingConfig>,
+    val transactions: List<BackupTransaction>
+)
+
+@Serializable
+data class BackupMember(
+    val originalId: Long,
+    val name: String,
+    val phone: String = "",
+    val note: String = "",
+    val balanceCents: Long,
+    val totalRechargeCents: Long,
+    val totalConsumeCents: Long,
+    val totalPlayMinutes: Int,
+    val isArchived: Boolean = false,
+    val createdAt: Long,
+    val updatedAt: Long
+)
+
+@Serializable
+data class BackupBillingConfig(
+    val originalId: Long,
+    val name: String,
+    val defaultHourlyPriceCents: Long,
+    val billingUnitMinutes: Int,
+    val isDefault: Boolean,
+    val createdAt: Long,
+    val rules: List<BackupPriceRule>
+)
+
+@Serializable
+data class BackupPriceRule(
+    val label: String,
+    val startMinuteOfDay: Int,
+    val endMinuteOfDay: Int,
+    val hourlyPriceCents: Long,
+    val sortOrder: Int
+)
+
+@Serializable
+data class BackupTransaction(
+    val originalMemberId: Long,
+    val type: String,
+    val amountCents: Long,
+    val giftCents: Long = 0L,
+    val balanceAfterCents: Long,
+    val configName: String = "",
+    val startTimeMillis: Long? = null,
+    val endTimeMillis: Long? = null,
+    val durationMinutes: Int = 0,
+    val billedMinutes: Int = 0,
+    val calculatedCents: Long = 0L,
+    val feeBreakdownJson: String = "",
+    val note: String = "",
+    val isVoided: Boolean = false,
+    val createdAt: Long
+)
+
+class BackupManager(private val db: AppDatabase) {
+    private val json = Json {
+        prettyPrint = true
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    suspend fun exportAccountJson(accountId: Long): Result<String> {
+        return runCatching {
+            val account = db.accountDao().getAccountById(accountId)
+                ?: throw IllegalArgumentException("账号不存在")
+            val members = db.memberDao().getMembersOnce(accountId)
+            val configs = db.billingDao().getConfigsWithRulesOnce(accountId)
+            val transactions = db.transactionDao().getTransactionsOnce(accountId)
+
+            val payload = AccountBackupPayload(
+                exportedAt = System.currentTimeMillis(),
+                accountUsername = account.username,
+                accountDisplayName = account.displayName,
+                members = members.map {
+                    BackupMember(
+                        originalId = it.id,
+                        name = it.name,
+                        phone = it.phone,
+                        note = it.note,
+                        balanceCents = it.balanceCents,
+                        totalRechargeCents = it.totalRechargeCents,
+                        totalConsumeCents = it.totalConsumeCents,
+                        totalPlayMinutes = it.totalPlayMinutes,
+                        isArchived = it.isArchived,
+                        createdAt = it.createdAt,
+                        updatedAt = it.updatedAt
+                    )
+                },
+                billingConfigs = configs.map { cwr ->
+                    BackupBillingConfig(
+                        originalId = cwr.config.id,
+                        name = cwr.config.name,
+                        defaultHourlyPriceCents = cwr.config.defaultHourlyPriceCents,
+                        billingUnitMinutes = cwr.config.billingUnitMinutes,
+                        isDefault = cwr.config.isDefault,
+                        createdAt = cwr.config.createdAt,
+                        rules = cwr.rules.sortedBy { it.sortOrder }.map { r ->
+                            BackupPriceRule(
+                                label = r.label,
+                                startMinuteOfDay = r.startMinuteOfDay,
+                                endMinuteOfDay = r.endMinuteOfDay,
+                                hourlyPriceCents = r.hourlyPriceCents,
+                                sortOrder = r.sortOrder
+                            )
+                        }
+                    )
+                },
+                transactions = transactions.map { t ->
+                    BackupTransaction(
+                        originalMemberId = t.memberId,
+                        type = t.type,
+                        amountCents = t.amountCents,
+                        giftCents = t.giftCents,
+                        balanceAfterCents = t.balanceAfterCents,
+                        configName = t.configName,
+                        startTimeMillis = t.startTimeMillis,
+                        endTimeMillis = t.endTimeMillis,
+                        durationMinutes = t.durationMinutes,
+                        billedMinutes = t.billedMinutes,
+                        calculatedCents = t.calculatedCents,
+                        feeBreakdownJson = t.feeBreakdownJson,
+                        note = t.note,
+                        isVoided = t.isVoided,
+                        createdAt = t.createdAt
+                    )
+                }
+            )
+            json.encodeToString(payload)
+        }
+    }
+
+    suspend fun importAccountJson(accountId: Long, rawJson: String): Result<String> {
+        return runCatching {
+            val payload = json.decodeFromString<AccountBackupPayload>(rawJson)
+            if (payload.schemaVersion > 1) {
+                throw IllegalArgumentException("备份文件版本过高，请升级应用后导入")
+            }
+
+            db.withTransaction {
+                val txDao = db.transactionDao()
+                val memberDao = db.memberDao()
+                val billingDao = db.billingDao()
+
+                // Clear current account data before restoring
+                txDao.deleteAllForAccount(accountId)
+                memberDao.deleteAllForAccount(accountId)
+                billingDao.deleteAllConfigsForAccount(accountId)
+
+                val memberIdMap = mutableMapOf<Long, Long>()
+                for (m in payload.members) {
+                    val newMemberId = memberDao.insert(
+                        MemberEntity(
+                            accountId = accountId,
+                            name = m.name,
+                            phone = m.phone,
+                            note = m.note,
+                            balanceCents = m.balanceCents,
+                            totalRechargeCents = m.totalRechargeCents,
+                            totalConsumeCents = m.totalConsumeCents,
+                            totalPlayMinutes = m.totalPlayMinutes,
+                            isArchived = m.isArchived,
+                            createdAt = m.createdAt,
+                            updatedAt = m.updatedAt
+                        )
+                    )
+                    memberIdMap[m.originalId] = newMemberId
+                }
+
+                if (payload.billingConfigs.isEmpty()) {
+                    billingDao.insertConfig(
+                        BillingConfigEntity(
+                            accountId = accountId,
+                            name = "日常默认方案",
+                            defaultHourlyPriceCents = 2000L,
+                            billingUnitMinutes = 30,
+                            isDefault = true,
+                            createdAt = System.currentTimeMillis()
+                        )
+                    )
+                } else {
+                    var hasDefault = false
+                    for ((index, cfg) in payload.billingConfigs.withIndex()) {
+                        val isDef = cfg.isDefault && !hasDefault
+                        if (isDef) hasDefault = true
+                        val newConfigId = billingDao.insertConfig(
+                            BillingConfigEntity(
+                                accountId = accountId,
+                                name = cfg.name,
+                                defaultHourlyPriceCents = cfg.defaultHourlyPriceCents,
+                                billingUnitMinutes = cfg.billingUnitMinutes,
+                                isDefault = isDef || (!hasDefault && index == payload.billingConfigs.lastIndex),
+                                createdAt = cfg.createdAt
+                            )
+                        )
+                        if (cfg.rules.isNotEmpty()) {
+                            billingDao.insertRules(
+                                cfg.rules.map { r ->
+                                    PriceRuleEntity(
+                                        accountId = accountId,
+                                        configId = newConfigId,
+                                        label = r.label,
+                                        startMinuteOfDay = r.startMinuteOfDay,
+                                        endMinuteOfDay = r.endMinuteOfDay,
+                                        hourlyPriceCents = r.hourlyPriceCents,
+                                        sortOrder = r.sortOrder
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+
+                var restoredTxCount = 0
+                for (t in payload.transactions) {
+                    val mappedMemberId = memberIdMap[t.originalMemberId] ?: continue
+                    txDao.insert(
+                        TransactionEntity(
+                            accountId = accountId,
+                            memberId = mappedMemberId,
+                            type = t.type,
+                            amountCents = t.amountCents,
+                            giftCents = t.giftCents,
+                            balanceAfterCents = t.balanceAfterCents,
+                            configName = t.configName,
+                            startTimeMillis = t.startTimeMillis,
+                            endTimeMillis = t.endTimeMillis,
+                            durationMinutes = t.durationMinutes,
+                            billedMinutes = t.billedMinutes,
+                            calculatedCents = t.calculatedCents,
+                            feeBreakdownJson = t.feeBreakdownJson,
+                            note = t.note,
+                            isVoided = t.isVoided,
+                            createdAt = t.createdAt
+                        )
+                    )
+                    restoredTxCount++
+                }
+                "导入成功：${payload.members.size} 位成员，${payload.billingConfigs.size} 套计费方案，$restoredTxCount 条流水"
+            }
+        }
+    }
+}

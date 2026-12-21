@@ -1,0 +1,312 @@
+package com.membermanage.app.ui
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.membermanage.app.AppContainer
+import com.membermanage.app.data.local.entity.AccountEntity
+import com.membermanage.app.data.local.entity.BillingConfigWithRules
+import com.membermanage.app.data.local.entity.MemberEntity
+import com.membermanage.app.data.local.entity.TransactionWithMember
+import com.membermanage.app.data.repository.RuleDraft
+import com.membermanage.app.domain.billing.BillingResult
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+class AuthViewModel(private val container: AppContainer) : ViewModel() {
+    val currentAccountId: StateFlow<Long?> = container.accountRepository.currentAccountId
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val allAccounts: StateFlow<List<AccountEntity>> = container.accountRepository.observeAllAccounts()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _authMessage = MutableStateFlow<String?>(null)
+    val authMessage: StateFlow<String?> = _authMessage
+
+    fun clearMessage() {
+        _authMessage.value = null
+    }
+
+    fun login(username: String, password: String) {
+        viewModelScope.launch {
+            val result = container.accountRepository.login(username, password)
+            result.onFailure { _authMessage.value = it.message ?: "登录失败" }
+        }
+    }
+
+    fun register(username: String, password: String, displayName: String) {
+        viewModelScope.launch {
+            val result = container.accountRepository.register(username, password, displayName)
+            result.onFailure { _authMessage.value = it.message ?: "注册失败" }
+        }
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
+
+    val currentAccountId: StateFlow<Long?> = container.accountRepository.currentAccountId
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val currentAccount: StateFlow<AccountEntity?> = currentAccountId
+        .flatMapLatest { id ->
+            if (id == null) flowOf(null) else container.accountRepository.observeAccount(id)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val members: StateFlow<List<MemberEntity>> = currentAccountId
+        .flatMapLatest { id ->
+            if (id == null) flowOf(emptyList()) else container.memberRepository.observeMembers(id)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val billingConfigs: StateFlow<List<BillingConfigWithRules>> = currentAccountId
+        .flatMapLatest { id ->
+            if (id == null) flowOf(emptyList()) else container.billingRepository.observeConfigs(id)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val transactions: StateFlow<List<TransactionWithMember>> = currentAccountId
+        .flatMapLatest { id ->
+            if (id == null) flowOf(emptyList()) else container.transactionRepository.observeAllTransactions(id)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val toastEvents = _toastEvents.asSharedFlow()
+
+    private fun requireAccountId(): Long? {
+        val id = currentAccountId.value
+        if (id == null) {
+            _toastEvents.tryEmit("请先登录账号")
+        }
+        return id
+    }
+
+    fun addMember(
+        name: String,
+        phone: String,
+        note: String,
+        initialBalanceCents: Long,
+        onSuccess: (Long) -> Unit = {}
+    ) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.memberRepository.addMember(accountId, name, phone, note, initialBalanceCents)
+                .onSuccess { newId ->
+                    _toastEvents.emit("已添加成员「${name.trim()}」")
+                    onSuccess(newId)
+                }
+                .onFailure { _toastEvents.emit(it.message ?: "添加成员失败") }
+        }
+    }
+
+    fun updateMemberInfo(memberId: Long, name: String, phone: String, note: String, onSuccess: () -> Unit = {}) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.memberRepository.updateMemberInfo(accountId, memberId, name, phone, note)
+                .onSuccess {
+                    _toastEvents.emit("成员信息已更新")
+                    onSuccess()
+                }
+                .onFailure { _toastEvents.emit(it.message ?: "更新失败") }
+        }
+    }
+
+    fun setMemberArchived(memberId: Long, archived: Boolean) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.memberRepository.setArchived(accountId, memberId, archived)
+                .onSuccess { _toastEvents.emit(if (archived) "已归档成员" else "已恢复成员") }
+                .onFailure { _toastEvents.emit(it.message ?: "操作失败") }
+        }
+    }
+
+    fun recharge(
+        memberId: Long,
+        amountCents: Long,
+        giftCents: Long,
+        note: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.transactionRepository.recharge(accountId, memberId, amountCents, giftCents, note)
+                .onSuccess {
+                    _toastEvents.emit("充值成功")
+                    onSuccess()
+                }
+                .onFailure { _toastEvents.emit(it.message ?: "充值失败") }
+        }
+    }
+
+    fun recordPlayConsume(
+        memberId: Long,
+        configName: String,
+        startTimeMillis: Long,
+        endTimeMillis: Long,
+        billingResult: BillingResult,
+        finalAmountCents: Long,
+        note: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.transactionRepository.recordPlayConsume(
+                accountId = accountId,
+                memberId = memberId,
+                configName = configName,
+                startTimeMillis = startTimeMillis,
+                endTimeMillis = endTimeMillis,
+                billingResult = billingResult,
+                finalAmountCents = finalAmountCents,
+                note = note
+            )
+                .onSuccess {
+                    _toastEvents.emit("游玩计费已记账")
+                    onSuccess()
+                }
+                .onFailure { _toastEvents.emit(it.message ?: "记账失败") }
+        }
+    }
+
+    fun recordManualConsume(
+        memberId: Long,
+        amountCents: Long,
+        note: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.transactionRepository.recordManualConsume(accountId, memberId, amountCents, note)
+                .onSuccess {
+                    _toastEvents.emit("消费已记账")
+                    onSuccess()
+                }
+                .onFailure { _toastEvents.emit(it.message ?: "记账失败") }
+        }
+    }
+
+    fun voidTransaction(txId: Long) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.transactionRepository.voidTransaction(accountId, txId)
+                .onSuccess { _toastEvents.emit("已撤销该笔记录并回退余额") }
+                .onFailure { _toastEvents.emit(it.message ?: "撤销失败") }
+        }
+    }
+
+    fun saveBillingConfig(
+        configId: Long?,
+        name: String,
+        defaultHourlyPriceCents: Long,
+        billingUnitMinutes: Int,
+        isDefault: Boolean,
+        rules: List<RuleDraft>,
+        onSuccess: () -> Unit = {}
+    ) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.billingRepository.saveConfig(
+                accountId = accountId,
+                configId = configId,
+                name = name,
+                defaultHourlyPriceCents = defaultHourlyPriceCents,
+                billingUnitMinutes = billingUnitMinutes,
+                isDefault = isDefault,
+                rules = rules
+            )
+                .onSuccess {
+                    _toastEvents.emit("计费方案已保存")
+                    onSuccess()
+                }
+                .onFailure { _toastEvents.emit(it.message ?: "保存失败") }
+        }
+    }
+
+    fun setDefaultBillingConfig(configId: Long) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.billingRepository.setDefaultConfig(accountId, configId)
+                .onSuccess { _toastEvents.emit("已设为默认计费方案") }
+                .onFailure { _toastEvents.emit(it.message ?: "设置失败") }
+        }
+    }
+
+    fun deleteBillingConfig(configId: Long) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.billingRepository.deleteConfig(accountId, configId)
+                .onSuccess { _toastEvents.emit("计费方案已删除") }
+                .onFailure { _toastEvents.emit(it.message ?: "删除失败") }
+        }
+    }
+
+    fun updateDisplayName(newDisplayName: String, onSuccess: () -> Unit = {}) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.accountRepository.updateDisplayName(accountId, newDisplayName)
+                .onSuccess {
+                    _toastEvents.emit("账本名称已更新")
+                    onSuccess()
+                }
+                .onFailure { _toastEvents.emit(it.message ?: "更新失败") }
+        }
+    }
+
+    fun changePassword(oldPassword: String, newPassword: String, onSuccess: () -> Unit = {}) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.accountRepository.changePassword(accountId, oldPassword, newPassword)
+                .onSuccess {
+                    _toastEvents.emit("密码修改成功")
+                    onSuccess()
+                }
+                .onFailure { _toastEvents.emit(it.message ?: "修改失败") }
+        }
+    }
+
+    fun logout() {
+        viewModelScope.launch {
+            container.accountRepository.logout()
+        }
+    }
+
+    suspend fun exportBackupJson(): Result<String> {
+        val accountId = currentAccountId.value
+            ?: return Result.failure(IllegalStateException("请先登录账号"))
+        return container.backupManager.exportAccountJson(accountId)
+    }
+
+    fun importBackupJson(rawJson: String) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.backupManager.importAccountJson(accountId, rawJson)
+                .onSuccess { msg -> _toastEvents.emit(msg) }
+                .onFailure { _toastEvents.emit("导入失败：${it.message ?: "格式无效"}") }
+        }
+    }
+
+    fun notifyUser(message: String) {
+        _toastEvents.tryEmit(message)
+    }
+}
+
+class AppViewModelFactory(private val container: AppContainer) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        return when {
+            modelClass.isAssignableFrom(AuthViewModel::class.java) -> AuthViewModel(container) as T
+            modelClass.isAssignableFrom(WorkspaceViewModel::class.java) -> WorkspaceViewModel(container) as T
+            else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+        }
+    }
+}

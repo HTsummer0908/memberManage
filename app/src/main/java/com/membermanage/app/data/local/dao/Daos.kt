@@ -1,0 +1,140 @@
+package com.membermanage.app.data.local.dao
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.Update
+import com.membermanage.app.data.local.entity.AccountEntity
+import com.membermanage.app.data.local.entity.BillingConfigEntity
+import com.membermanage.app.data.local.entity.BillingConfigWithRules
+import com.membermanage.app.data.local.entity.MemberEntity
+import com.membermanage.app.data.local.entity.PriceRuleEntity
+import com.membermanage.app.data.local.entity.TransactionEntity
+import com.membermanage.app.data.local.entity.TransactionWithMember
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface AccountDao {
+    @Query("SELECT * FROM accounts ORDER BY id ASC")
+    fun observeAllAccounts(): Flow<List<AccountEntity>>
+
+    @Query("SELECT * FROM accounts WHERE id = :accountId LIMIT 1")
+    fun observeAccountById(accountId: Long): Flow<AccountEntity?>
+
+    @Query("SELECT * FROM accounts WHERE id = :accountId LIMIT 1")
+    suspend fun getAccountById(accountId: Long): AccountEntity?
+
+    @Query("SELECT * FROM accounts WHERE username = :username LIMIT 1")
+    suspend fun getAccountByUsername(username: String): AccountEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(account: AccountEntity): Long
+
+    @Update
+    suspend fun update(account: AccountEntity)
+}
+
+@Dao
+interface MemberDao {
+    @Query("SELECT * FROM members WHERE account_id = :accountId ORDER BY is_archived ASC, updated_at DESC")
+    fun observeMembers(accountId: Long): Flow<List<MemberEntity>>
+
+    @Query("SELECT * FROM members WHERE account_id = :accountId")
+    suspend fun getMembersOnce(accountId: Long): List<MemberEntity>
+
+    @Query("SELECT * FROM members WHERE id = :memberId AND account_id = :accountId LIMIT 1")
+    fun observeMember(accountId: Long, memberId: Long): Flow<MemberEntity?>
+
+    @Query("SELECT * FROM members WHERE id = :memberId AND account_id = :accountId LIMIT 1")
+    suspend fun getMember(accountId: Long, memberId: Long): MemberEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(member: MemberEntity): Long
+
+    @Update
+    suspend fun update(member: MemberEntity)
+
+    @Query("DELETE FROM members WHERE account_id = :accountId")
+    suspend fun deleteAllForAccount(accountId: Long)
+}
+
+@Dao
+interface BillingDao {
+    @Transaction
+    @Query("SELECT * FROM billing_configs WHERE account_id = :accountId ORDER BY is_default DESC, id ASC")
+    fun observeConfigsWithRules(accountId: Long): Flow<List<BillingConfigWithRules>>
+
+    @Transaction
+    @Query("SELECT * FROM billing_configs WHERE account_id = :accountId ORDER BY is_default DESC, id ASC")
+    suspend fun getConfigsWithRulesOnce(accountId: Long): List<BillingConfigWithRules>
+
+    @Transaction
+    @Query("SELECT * FROM billing_configs WHERE id = :configId AND account_id = :accountId LIMIT 1")
+    suspend fun getConfigWithRules(accountId: Long, configId: Long): BillingConfigWithRules?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertConfig(config: BillingConfigEntity): Long
+
+    @Update
+    suspend fun updateConfig(config: BillingConfigEntity)
+
+    @Query("UPDATE billing_configs SET is_default = 0 WHERE account_id = :accountId")
+    suspend fun clearDefaultForAccount(accountId: Long)
+
+    @Query("UPDATE billing_configs SET is_default = 1 WHERE id = :configId AND account_id = :accountId")
+    suspend fun markDefault(accountId: Long, configId: Long)
+
+    @Query("DELETE FROM billing_configs WHERE id = :configId AND account_id = :accountId")
+    suspend fun deleteConfig(accountId: Long, configId: Long)
+
+    @Query("DELETE FROM billing_configs WHERE account_id = :accountId")
+    suspend fun deleteAllConfigsForAccount(accountId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertRules(rules: List<PriceRuleEntity>)
+
+    @Query("DELETE FROM price_rules WHERE config_id = :configId AND account_id = :accountId")
+    suspend fun deleteRulesForConfig(accountId: Long, configId: Long)
+}
+
+@Dao
+interface TransactionDao {
+    @Query(
+        """
+        SELECT t.*, m.name AS member_name
+        FROM transactions t
+        INNER JOIN members m ON t.member_id = m.id
+        WHERE t.account_id = :accountId
+        ORDER BY t.created_at DESC, t.id DESC
+        """
+    )
+    fun observeTransactionsWithMember(accountId: Long): Flow<List<TransactionWithMember>>
+
+    @Query(
+        """
+        SELECT t.*, m.name AS member_name
+        FROM transactions t
+        INNER JOIN members m ON t.member_id = m.id
+        WHERE t.account_id = :accountId AND t.member_id = :memberId
+        ORDER BY t.created_at DESC, t.id DESC
+        """
+    )
+    fun observeMemberTransactions(accountId: Long, memberId: Long): Flow<List<TransactionWithMember>>
+
+    @Query("SELECT * FROM transactions WHERE account_id = :accountId ORDER BY created_at ASC, id ASC")
+    suspend fun getTransactionsOnce(accountId: Long): List<TransactionEntity>
+
+    @Query("SELECT * FROM transactions WHERE id = :txId AND account_id = :accountId LIMIT 1")
+    suspend fun getTransaction(accountId: Long, txId: Long): TransactionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(transaction: TransactionEntity): Long
+
+    @Query("UPDATE transactions SET is_voided = 1 WHERE id = :txId AND account_id = :accountId")
+    suspend fun markVoided(accountId: Long, txId: Long)
+
+    @Query("DELETE FROM transactions WHERE account_id = :accountId")
+    suspend fun deleteAllForAccount(accountId: Long)
+}

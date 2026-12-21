@@ -1,0 +1,30 @@
+package com.membermanage.app
+
+import android.app.Application
+import com.membermanage.app.data.backup.BackupManager
+import com.membermanage.app.data.local.AppDatabase
+import com.membermanage.app.data.repository.AccountRepository
+import com.membermanage.app.data.repository.BillingRepository
+import com.membermanage.app.data.repository.MemberRepository
+import com.membermanage.app.data.repository.TransactionRepository
+import com.membermanage.app.data.session.SessionPreferences
+
+class AppContainer(application: Application) {
+    val database: AppDatabase = AppDatabase.create(application)
+    val sessionPreferences: SessionPreferences = SessionPreferences(application)
+    val accountRepository: AccountRepository = AccountRepository(database, sessionPreferences)
+    val memberRepository: MemberRepository = MemberRepository(database.memberDao())
+    val billingRepository: BillingRepository = BillingRepository(database)
+    val transactionRepository: TransactionRepository = TransactionRepository(database)
+    val backupManager: BackupManager = BackupManager(database)
+}
+
+class MemberManageApp : Application() {
+    lateinit var container: AppContainer
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        container = AppContainer(this)
+    }
+}
