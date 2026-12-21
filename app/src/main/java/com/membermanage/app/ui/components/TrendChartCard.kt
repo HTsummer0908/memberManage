@@ -2,13 +2,18 @@ package com.membermanage.app.ui.components
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -58,6 +63,7 @@ fun TrendChartCard(
     trend: ConsumptionTrend,
     selectedPeriod: TrendPeriod,
     onSelectPeriod: (TrendPeriod) -> Unit,
+    highlightPeriodSwitcher: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var selectedBarIndex by remember(trend.period, trend.points.size) {
@@ -98,9 +104,21 @@ fun TrendChartCard(
                 )
 
                 // Segmented period switcher
+                val pulseAlpha = if (highlightPeriodSwitcher) {
+                    val inf = rememberInfiniteTransition(label = "periodPulse")
+                    inf.animateFloat(
+                        initialValue = 0.35f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+                        label = "pulseAlpha"
+                    ).value
+                } else 0f
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(12.dp),
+                    border = if (highlightPeriodSwitcher) {
+                        BorderStroke(2.dp, PrimaryBlue.copy(alpha = pulseAlpha))
+                    } else null
                 ) {
                     Row(modifier = Modifier.padding(3.dp)) {
                         TrendPeriod.entries.forEach { period ->

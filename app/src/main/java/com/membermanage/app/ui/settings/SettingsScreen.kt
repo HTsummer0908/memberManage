@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Schedule
@@ -69,6 +70,7 @@ fun SettingsScreen(
     customerSources: List<CustomerSourceEntity>,
     onNavigateToBillingConfigs: () -> Unit,
     onNavigateToCustomerSources: () -> Unit,
+    onStartTutorial: () -> Unit,
     onUpdateDisplayName: (String) -> Unit,
     onChangePassword: (oldPwd: String, newPwd: String) -> Unit,
     onExportJson: suspend () -> Result<String>,
@@ -219,6 +221,13 @@ fun SettingsScreen(
                             title = "修改密码",
                             subtitle = "",
                             onClick = { showChangePwdDialog = true }
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        SettingsActionRow(
+                            icon = Icons.Default.HelpOutline,
+                            title = "新手引导教程",
+                            subtitle = "交互式体验核心记账流程",
+                            onClick = onStartTutorial
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         SettingsActionRow(

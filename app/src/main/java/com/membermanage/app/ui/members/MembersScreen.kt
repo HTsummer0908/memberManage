@@ -180,7 +180,11 @@ fun MembersScreen(
                         }
                     }
                 } else {
-                    items(displayedMembers, key = { it.id }) { member ->
+                    items(
+                        items = displayedMembers,
+                        key = { it.id },
+                        contentType = { "member" }
+                    ) { member ->
                         MemberItemCard(
                             member = member,
                             onClick = { onMemberClick(member.id) },

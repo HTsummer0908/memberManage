@@ -1,15 +1,22 @@
 package com.membermanage.app.ui.navigation
 
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +26,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -37,6 +45,9 @@ import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -47,12 +58,16 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,10 +109,7 @@ import com.membermanage.app.ui.theme.PrimaryBlue
 import com.membermanage.app.ui.theme.PrimaryIndigo
 
 private object Routes {
-    const val MEMBERS = "members"
-    const val DETAILS = "details"
-    const val SUMMARY = "summary"
-    const val SETTINGS = "settings"
+    const val MAIN = "main"
     const val PLAY_CONSUME = "play_consume?memberId={memberId}"
     const val RECHARGE = "recharge?memberId={memberId}"
     const val MANUAL_CONSUME = "manual_consume?memberId={memberId}"
@@ -119,6 +131,13 @@ private object Routes {
 
     fun billingConfigEdit(configId: Long? = null) =
         if (configId != null) "billing_config_edit?configId=$configId" else "billing_config_edit?configId=-1"
+}
+
+private object MainTab {
+    const val MEMBERS = 0
+    const val DETAILS = 1
+    const val SUMMARY = 2
+    const val SETTINGS = 3
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -151,9 +170,26 @@ fun MemberManageRoot(
     val billingConfigs by workspaceViewModel.billingConfigs.collectAsStateWithLifecycle()
     val transactions by workspaceViewModel.transactions.collectAsStateWithLifecycle()
     val isSubmitting by workspaceViewModel.isSubmitting.collectAsStateWithLifecycle()
+    val completedTutorialIds by workspaceViewModel.completedTutorialAccountIds.collectAsStateWithLifecycle()
+    val tutorialStep by workspaceViewModel.tutorialStep.collectAsStateWithLifecycle()
+    val tutorialMemberId by workspaceViewModel.tutorialMemberId.collectAsStateWithLifecycle()
 
+    var activeTab by rememberSaveable { mutableIntStateOf(MainTab.SUMMARY) }
     var showQuickAddSheet by remember { mutableStateOf(false) }
     var showAddMemberDialog by remember { mutableStateOf(false) }
+    var checkedTutorialAccountId by remember { mutableStateOf<Long?>(null) }
+
+    // Auto-start interactive tutorial for newly created / empty accounts on first entry
+    LaunchedEffect(currentAccountId, account, completedTutorialIds, members.size, transactions.size) {
+        val accId = currentAccountId ?: return@LaunchedEffect
+        if (account != null && checkedTutorialAccountId != accId) {
+            checkedTutorialAccountId = accId
+            if (accId !in completedTutorialIds && members.isEmpty() && transactions.isEmpty()) {
+                activeTab = MainTab.SUMMARY
+                workspaceViewModel.startTutorial()
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         workspaceViewModel.toastEvents.collect { msg ->
@@ -163,101 +199,180 @@ fun MemberManageRoot(
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
-    val showBottomBar = currentRoute in setOf(Routes.MEMBERS, Routes.DETAILS, Routes.SUMMARY, Routes.SETTINGS)
+    val isOnMain = currentRoute == Routes.MAIN || currentRoute == null
 
-    fun navigateToTab(route: String) {
-        if (currentRoute != route) {
-            navController.navigate(route) {
-                popUpTo(Routes.SUMMARY) { saveState = true }
-                launchSingleTop = true
-                restoreState = true
-            }
-        }
-    }
+    val saveableStateHolder = rememberSaveableStateHolder()
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
-            if (showBottomBar) {
+            if (isOnMain) {
                 FiveSlotBottomDock(
-                    currentRoute = currentRoute,
+                    activeTab = activeTab,
                     isQuickAddOpen = showQuickAddSheet,
-                    onSelectTab = { route -> navigateToTab(route) },
-                    onQuickAddClick = { showQuickAddSheet = true }
+                    tutorialStep = tutorialStep,
+                    onSelectTab = { tab ->
+                        activeTab = tab
+                        if (tutorialStep == 3 && tab == MainTab.DETAILS) {
+                            workspaceViewModel.advanceTutorialTo(4)
+                        }
+                    },
+                    onQuickAddClick = {
+                        showQuickAddSheet = true
+                        if (tutorialStep == 1) {
+                            workspaceViewModel.advanceTutorialTo(2)
+                        }
+                    }
                 )
             }
         }
     ) { innerPadding ->
         Box(
             modifier = Modifier
+                .fillMaxSize()
                 .padding(innerPadding)
                 .consumeWindowInsets(innerPadding)
         ) {
             NavHost(
                 navController = navController,
-                startDestination = Routes.SUMMARY,
-                enterTransition = { fadeIn(tween(180)) },
-                exitTransition = { fadeOut(tween(140)) }
+                startDestination = Routes.MAIN,
+                enterTransition = { EnterTransition.None },
+                exitTransition = { ExitTransition.None }
             ) {
-                composable(Routes.MEMBERS) {
-                    MembersScreen(
-                        members = members,
-                        customerSources = customerSources,
-                        onMemberClick = { memberId -> navController.navigate(Routes.memberDetail(memberId)) },
-                        onQuickPlayConsume = { memberId -> navController.navigate(Routes.playConsume(memberId)) },
-                        onQuickRecharge = { memberId -> navController.navigate(Routes.recharge(memberId)) },
-                        onAddMember = { name, phone, note, initCents, source ->
-                            workspaceViewModel.addMember(name, phone, note, initCents, source)
+                composable(Routes.MAIN) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        saveableStateHolder.SaveableStateProvider(activeTab) {
+                            when (activeTab) {
+                                MainTab.MEMBERS -> {
+                                    MembersScreen(
+                                        members = members,
+                                        customerSources = customerSources,
+                                        onMemberClick = { memberId ->
+                                            navController.navigate(Routes.memberDetail(memberId))
+                                        },
+                                        onQuickPlayConsume = { memberId ->
+                                            navController.navigate(Routes.playConsume(memberId))
+                                        },
+                                        onQuickRecharge = { memberId ->
+                                            navController.navigate(Routes.recharge(memberId))
+                                        },
+                                        onAddMember = { name, phone, note, initCents, source ->
+                                            workspaceViewModel.addMember(name, phone, note, initCents, source)
+                                        }
+                                    )
+                                }
+
+                                MainTab.DETAILS -> {
+                                    TransactionDetailsScreen(
+                                        transactions = transactions,
+                                        onVoidTransaction = { txId -> workspaceViewModel.voidTransaction(txId) }
+                                    )
+                                }
+
+                                MainTab.SUMMARY -> {
+                                    SummaryScreen(
+                                        account = account,
+                                        members = members,
+                                        transactions = transactions,
+                                        highlightTrendSwitcher = tutorialStep == 0,
+                                        onTrendPeriodInteracted = {
+                                            if (tutorialStep == 0) {
+                                                workspaceViewModel.advanceTutorialTo(1)
+                                            }
+                                        },
+                                        onMemberClick = { memberId ->
+                                            navController.navigate(Routes.memberDetail(memberId))
+                                        },
+                                        onSwitchAccount = { workspaceViewModel.logout() }
+                                    )
+                                }
+
+                                MainTab.SETTINGS -> {
+                                    SettingsScreen(
+                                        account = account,
+                                        billingConfigs = billingConfigs,
+                                        customerSources = customerSources,
+                                        onNavigateToBillingConfigs = {
+                                            navController.navigate(Routes.BILLING_CONFIGS)
+                                        },
+                                        onNavigateToCustomerSources = {
+                                            navController.navigate(Routes.CUSTOMER_SOURCES)
+                                        },
+                                        onStartTutorial = {
+                                            activeTab = MainTab.SUMMARY
+                                            workspaceViewModel.startTutorial()
+                                        },
+                                        onUpdateDisplayName = { newName ->
+                                            workspaceViewModel.updateDisplayName(newName)
+                                        },
+                                        onChangePassword = { oldPwd, newPwd ->
+                                            workspaceViewModel.changePassword(oldPwd, newPwd)
+                                        },
+                                        onExportJson = { workspaceViewModel.exportBackupJson() },
+                                        onImportJson = { rawJson -> workspaceViewModel.importBackupJson(rawJson) },
+                                        onNotify = { msg -> workspaceViewModel.notifyUser(msg) },
+                                        onLogout = { workspaceViewModel.logout() }
+                                    )
+                                }
+                            }
                         }
-                    )
-                }
 
-                composable(Routes.DETAILS) {
-                    TransactionDetailsScreen(
-                        transactions = transactions,
-                        onVoidTransaction = { txId -> workspaceViewModel.voidTransaction(txId) }
-                    )
-                }
-
-                composable(Routes.SUMMARY) {
-                    SummaryScreen(
-                        account = account,
-                        members = members,
-                        transactions = transactions,
-                        onMemberClick = { memberId -> navController.navigate(Routes.memberDetail(memberId)) },
-                        onSwitchAccount = { workspaceViewModel.logout() }
-                    )
-                }
-
-                composable(Routes.SETTINGS) {
-                    SettingsScreen(
-                        account = account,
-                        billingConfigs = billingConfigs,
-                        customerSources = customerSources,
-                        onNavigateToBillingConfigs = { navController.navigate(Routes.BILLING_CONFIGS) },
-                        onNavigateToCustomerSources = { navController.navigate(Routes.CUSTOMER_SOURCES) },
-                        onUpdateDisplayName = { newName -> workspaceViewModel.updateDisplayName(newName) },
-                        onChangePassword = { oldPwd, newPwd -> workspaceViewModel.changePassword(oldPwd, newPwd) },
-                        onExportJson = { workspaceViewModel.exportBackupJson() },
-                        onImportJson = { rawJson -> workspaceViewModel.importBackupJson(rawJson) },
-                        onNotify = { msg -> workspaceViewModel.notifyUser(msg) },
-                        onLogout = { workspaceViewModel.logout() }
-                    )
+                        // Tutorial coachmark overlay on Main Tabs (always positioned cleanly above bottom dock)
+                        tutorialStep?.let { step ->
+                            if (!showQuickAddSheet) {
+                                TutorialCoachmarkBanner(
+                                    step = step,
+                                    activeTab = activeTab,
+                                    onNext = {
+                                        when (step) {
+                                            0 -> workspaceViewModel.advanceTutorialTo(1)
+                                            1 -> {
+                                                showQuickAddSheet = true
+                                                workspaceViewModel.advanceTutorialTo(2)
+                                            }
+                                            2 -> {
+                                                showQuickAddSheet = true
+                                            }
+                                            3 -> {
+                                                activeTab = MainTab.DETAILS
+                                                workspaceViewModel.advanceTutorialTo(4)
+                                            }
+                                            4 -> {
+                                                if (activeTab != MainTab.MEMBERS) {
+                                                    activeTab = MainTab.MEMBERS
+                                                } else {
+                                                    workspaceViewModel.completeOrSkipTutorial(skipped = false)
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onFinish = { workspaceViewModel.completeOrSkipTutorial(skipped = false) },
+                                    onSkip = { workspaceViewModel.completeOrSkipTutorial(skipped = true) },
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                                )
+                            }
+                        }
+                    }
                 }
 
                 composable(
                     route = Routes.PLAY_CONSUME,
                     arguments = listOf(navArgument("memberId") { type = NavType.LongType; defaultValue = -1L }),
-                    enterTransition = { slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(220)) },
-                    exitTransition = { slideOutHorizontally(tween(200)) { it / 3 } + fadeOut(tween(180)) }
+                    enterTransition = { slideInHorizontally(tween(180)) { it / 4 } + fadeIn(tween(150)) },
+                    exitTransition = { slideOutHorizontally(tween(150)) { it / 4 } + fadeOut(tween(120)) }
                 ) { entry ->
                     val argId = entry.arguments?.getLong("memberId")?.takeIf { it > 0L }
+                    val isTutorial = tutorialStep == 2
                     PlayConsumeScreen(
                         members = members,
                         billingConfigs = billingConfigs,
-                        preselectedMemberId = argId,
+                        preselectedMemberId = argId ?: tutorialMemberId,
                         isSubmitting = isSubmitting,
+                        isTutorialMode = isTutorial,
+                        onSkipTutorial = { workspaceViewModel.completeOrSkipTutorial(skipped = true) },
                         onBack = { navController.popBackStack() },
                         onConfirm = { memberId, cfgName, startMs, endMs, res, finalCents, note ->
                             workspaceViewModel.recordPlayConsume(
@@ -269,6 +384,9 @@ fun MemberManageRoot(
                                 finalAmountCents = finalCents,
                                 note = note
                             ) {
+                                if (tutorialStep == 2) {
+                                    workspaceViewModel.advanceTutorialTo(3)
+                                }
                                 navController.popBackStack()
                             }
                         }
@@ -278,8 +396,8 @@ fun MemberManageRoot(
                 composable(
                     route = Routes.RECHARGE,
                     arguments = listOf(navArgument("memberId") { type = NavType.LongType; defaultValue = -1L }),
-                    enterTransition = { slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(220)) },
-                    exitTransition = { slideOutHorizontally(tween(200)) { it / 3 } + fadeOut(tween(180)) }
+                    enterTransition = { slideInHorizontally(tween(180)) { it / 4 } + fadeIn(tween(150)) },
+                    exitTransition = { slideOutHorizontally(tween(150)) { it / 4 } + fadeOut(tween(120)) }
                 ) { entry ->
                     val argId = entry.arguments?.getLong("memberId")?.takeIf { it > 0L }
                     RechargeScreen(
@@ -298,8 +416,8 @@ fun MemberManageRoot(
                 composable(
                     route = Routes.MANUAL_CONSUME,
                     arguments = listOf(navArgument("memberId") { type = NavType.LongType; defaultValue = -1L }),
-                    enterTransition = { slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(220)) },
-                    exitTransition = { slideOutHorizontally(tween(200)) { it / 3 } + fadeOut(tween(180)) }
+                    enterTransition = { slideInHorizontally(tween(180)) { it / 4 } + fadeIn(tween(150)) },
+                    exitTransition = { slideOutHorizontally(tween(150)) { it / 4 } + fadeOut(tween(120)) }
                 ) { entry ->
                     val argId = entry.arguments?.getLong("memberId")?.takeIf { it > 0L }
                     ManualConsumeScreen(
@@ -318,8 +436,8 @@ fun MemberManageRoot(
                 composable(
                     route = Routes.MEMBER_DETAIL,
                     arguments = listOf(navArgument("memberId") { type = NavType.LongType }),
-                    enterTransition = { slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(220)) },
-                    exitTransition = { slideOutHorizontally(tween(200)) { it / 3 } + fadeOut(tween(180)) }
+                    enterTransition = { slideInHorizontally(tween(180)) { it / 4 } + fadeIn(tween(150)) },
+                    exitTransition = { slideOutHorizontally(tween(150)) { it / 4 } + fadeOut(tween(120)) }
                 ) { entry ->
                     val memberId = entry.arguments?.getLong("memberId") ?: -1L
                     val member = members.firstOrNull { it.id == memberId }
@@ -341,8 +459,8 @@ fun MemberManageRoot(
 
                 composable(
                     route = Routes.BILLING_CONFIGS,
-                    enterTransition = { slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(220)) },
-                    exitTransition = { slideOutHorizontally(tween(200)) { it / 3 } + fadeOut(tween(180)) }
+                    enterTransition = { slideInHorizontally(tween(180)) { it / 4 } + fadeIn(tween(150)) },
+                    exitTransition = { slideOutHorizontally(tween(150)) { it / 4 } + fadeOut(tween(120)) }
                 ) {
                     BillingConfigsScreen(
                         configs = billingConfigs,
@@ -357,8 +475,8 @@ fun MemberManageRoot(
                 composable(
                     route = Routes.BILLING_CONFIG_EDIT,
                     arguments = listOf(navArgument("configId") { type = NavType.LongType; defaultValue = -1L }),
-                    enterTransition = { slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(220)) },
-                    exitTransition = { slideOutHorizontally(tween(200)) { it / 3 } + fadeOut(tween(180)) }
+                    enterTransition = { slideInHorizontally(tween(180)) { it / 4 } + fadeIn(tween(150)) },
+                    exitTransition = { slideOutHorizontally(tween(150)) { it / 4 } + fadeOut(tween(120)) }
                 ) { entry ->
                     val cfgId = entry.arguments?.getLong("configId")?.takeIf { it > 0L }
                     val existing = cfgId?.let { id -> billingConfigs.firstOrNull { it.config.id == id } }
@@ -382,8 +500,8 @@ fun MemberManageRoot(
 
                 composable(
                     route = Routes.CUSTOMER_SOURCES,
-                    enterTransition = { slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(220)) },
-                    exitTransition = { slideOutHorizontally(tween(200)) { it / 3 } + fadeOut(tween(180)) }
+                    enterTransition = { slideInHorizontally(tween(180)) { it / 4 } + fadeIn(tween(150)) },
+                    exitTransition = { slideOutHorizontally(tween(150)) { it / 4 } + fadeOut(tween(120)) }
                 ) {
                     CustomerSourcesScreen(
                         sources = customerSources,
@@ -411,21 +529,57 @@ fun MemberManageRoot(
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = "快捷记账",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "快捷记账",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (tutorialStep == 2) {
+                        TextButton(onClick = {
+                            showQuickAddSheet = false
+                            workspaceViewModel.completeOrSkipTutorial(skipped = true)
+                        }) {
+                            Text("跳过教程")
+                        }
+                    }
+                }
+
+                if (tutorialStep == 2) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(
+                            text = "引导 3/5 · 点击下方「游玩计费」体验自动分段算费",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
+                val playHighlightMod = if (tutorialStep == 2) {
+                    Modifier.border(2.5.dp, Color(0xFF93C5FD), RoundedCornerShape(18.dp))
+                } else Modifier
 
                 // Primary featured action: 游玩计费
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(playHighlightMod)
                         .clip(RoundedCornerShape(18.dp))
                         .background(Brush.linearGradient(listOf(PrimaryBlue, PrimaryIndigo)))
                         .clickable {
                             showQuickAddSheet = false
-                            navController.navigate(Routes.playConsume())
+                            val targetId = if (tutorialStep == 2) tutorialMemberId else null
+                            navController.navigate(Routes.playConsume(targetId))
                         }
                         .padding(horizontal = 18.dp, vertical = 18.dp)
                 ) {
@@ -528,6 +682,77 @@ fun MemberManageRoot(
 }
 
 @Composable
+private fun TutorialCoachmarkBanner(
+    step: Int,
+    activeTab: Int,
+    onNext: () -> Unit,
+    onFinish: () -> Unit,
+    onSkip: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val (title, desc, actionText) = when (step) {
+        0 -> Triple("引导 1/5 · 消费趋势", "点击上方「近一月 / 近一年」切换消费图表", "下一步")
+        1 -> Triple("引导 2/5 · 快捷记账", "点击底部中央「+」随时记账或新建成员", "打开 +")
+        2 -> Triple("引导 3/5 · 游玩计费", "打开「+」后点「游玩计费」体验自动算费", "去打开")
+        3 -> Triple("引导 4/5 · 流水详情", "点击底部「详情」查看刚记录的分段消费明细", "去详情")
+        else -> {
+            if (activeTab != MainTab.MEMBERS) {
+                Triple("引导 5/5 · 成员与来源", "点击底部「成员」查看成员档案与来源筛选", "去成员")
+            } else {
+                Triple("引导完成 5/5", "已完成全部核心流程，体验数据将自动删除", "完成")
+            }
+        }
+    }
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.inverseSurface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.inverseOnSurface
+                )
+                TextButton(onClick = onSkip) {
+                    Text(
+                        text = "跳过",
+                        color = MaterialTheme.colorScheme.inversePrimary
+                    )
+                }
+            }
+            Text(
+                text = desc,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.85f)
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Button(
+                    onClick = {
+                        if (step == 4 && activeTab == MainTab.MEMBERS) onFinish() else onNext()
+                    },
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(actionText)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun QuickActionTile(
     icon: ImageVector,
     label: String,
@@ -566,9 +791,10 @@ private fun QuickActionTile(
 
 @Composable
 private fun FiveSlotBottomDock(
-    currentRoute: String?,
+    activeTab: Int,
     isQuickAddOpen: Boolean,
-    onSelectTab: (String) -> Unit,
+    tutorialStep: Int?,
+    onSelectTab: (Int) -> Unit,
     onQuickAddClick: () -> Unit
 ) {
     val plusRotation by animateFloatAsState(
@@ -581,6 +807,15 @@ private fun FiveSlotBottomDock(
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
         label = "plusScale"
     )
+    val pulseAlpha = if (tutorialStep in listOf(1, 3, 4)) {
+        val inf = rememberInfiniteTransition(label = "dockPulse")
+        inf.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(600), RepeatMode.Reverse),
+            label = "dockPulseAlpha"
+        ).value
+    } else 0f
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -598,15 +833,19 @@ private fun FiveSlotBottomDock(
                 DockTabItem(
                     icon = Icons.Default.Group,
                     label = "成员",
-                    selected = currentRoute == Routes.MEMBERS,
-                    onClick = { onSelectTab(Routes.MEMBERS) },
+                    selected = activeTab == MainTab.MEMBERS,
+                    highlighted = tutorialStep == 4 && activeTab != MainTab.MEMBERS,
+                    pulseAlpha = pulseAlpha,
+                    onClick = { onSelectTab(MainTab.MEMBERS) },
                     modifier = Modifier.weight(1f)
                 )
                 DockTabItem(
                     icon = Icons.Default.ReceiptLong,
                     label = "详情",
-                    selected = currentRoute == Routes.DETAILS,
-                    onClick = { onSelectTab(Routes.DETAILS) },
+                    selected = activeTab == MainTab.DETAILS,
+                    highlighted = tutorialStep == 3,
+                    pulseAlpha = pulseAlpha,
+                    onClick = { onSelectTab(MainTab.DETAILS) },
                     modifier = Modifier.weight(1f)
                 )
                 // Center elevated "+" action
@@ -614,10 +853,14 @@ private fun FiveSlotBottomDock(
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.Center
                 ) {
+                    val ringModifier = if (tutorialStep == 1) {
+                        Modifier.border(2.5.dp, PrimaryBlue.copy(alpha = pulseAlpha), CircleShape)
+                    } else Modifier
                     Box(
                         modifier = Modifier
                             .size(50.dp)
                             .scale(plusScale)
+                            .then(ringModifier)
                             .shadow(6.dp, CircleShape, ambientColor = PrimaryBlue, spotColor = PrimaryBlue)
                             .clip(CircleShape)
                             .background(Brush.linearGradient(listOf(PrimaryBlue, PrimaryIndigo)))
@@ -641,15 +884,19 @@ private fun FiveSlotBottomDock(
                 DockTabItem(
                     icon = Icons.Default.BarChart,
                     label = "总结",
-                    selected = currentRoute == Routes.SUMMARY,
-                    onClick = { onSelectTab(Routes.SUMMARY) },
+                    selected = activeTab == MainTab.SUMMARY,
+                    highlighted = false,
+                    pulseAlpha = 0f,
+                    onClick = { onSelectTab(MainTab.SUMMARY) },
                     modifier = Modifier.weight(1f)
                 )
                 DockTabItem(
                     icon = Icons.Default.Settings,
                     label = "配置",
-                    selected = currentRoute == Routes.SETTINGS,
-                    onClick = { onSelectTab(Routes.SETTINGS) },
+                    selected = activeTab == MainTab.SETTINGS,
+                    highlighted = false,
+                    pulseAlpha = 0f,
+                    onClick = { onSelectTab(MainTab.SETTINGS) },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -662,18 +909,28 @@ private fun DockTabItem(
     icon: ImageVector,
     label: String,
     selected: Boolean,
+    highlighted: Boolean,
+    pulseAlpha: Float,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val contentColor by animateColorAsState(
-        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-        animationSpec = tween(180),
-        label = "dockColor"
-    )
+    val contentColor = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val highlightMod = if (highlighted) {
+        Modifier.border(BorderStroke(2.dp, PrimaryBlue.copy(alpha = pulseAlpha)), RoundedCornerShape(14.dp))
+    } else Modifier
     Column(
         modifier = modifier
+            .then(highlightMod)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
             .padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center

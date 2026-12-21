@@ -105,4 +105,10 @@ class MemberRepository(private val db: AppDatabase) {
             )
         }
     }
+
+    suspend fun deleteMember(accountId: Long, memberId: Long): Result<Unit> {
+        return runCatching {
+            memberDao.deleteById(accountId, memberId)
+        }
+    }
 }

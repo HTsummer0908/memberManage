@@ -73,19 +73,23 @@ fun LedgerCard(
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surface,
     borderColor: Color = MaterialTheme.colorScheme.outline,
+    animateSize: Boolean = false,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val clickableMod = if (onClick != null) modifier.clickable(onClick = onClick) else modifier
+    val sizeMod = if (animateSize) {
+        clickableMod.animateContentSize(
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        )
+    } else {
+        clickableMod
+    }
     Card(
-        modifier = clickableMod
-            .fillMaxWidth()
-            .animateContentSize(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                )
-            ),
+        modifier = sizeMod.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = containerColor),
         border = BorderStroke(1.dp, borderColor),
@@ -153,14 +157,8 @@ fun TransactionCard(
     var expanded by remember { mutableStateOf(false) }
     var confirmVoid by remember { mutableStateOf(false) }
 
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "chevron"
-    )
-
-    val segments = remember(tx.feeBreakdownJson) {
-        if (tx.feeBreakdownJson.isBlank()) {
+    val segments = remember(expanded, tx.feeBreakdownJson) {
+        if (!expanded || tx.feeBreakdownJson.isBlank()) {
             emptyList()
         } else {
             runCatching {
@@ -236,7 +234,7 @@ fun TransactionCard(
                         imageVector = Icons.Default.ExpandMore,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.rotate(chevronRotation)
+                        modifier = Modifier.rotate(if (expanded) 180f else 0f)
                     )
                 }
             }
@@ -277,11 +275,7 @@ fun TransactionCard(
                 )
             }
 
-            AnimatedVisibility(
-                visible = expanded,
-                enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
-                exit = shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeOut()
-            ) {
+            if (expanded) {
                 Column(modifier = Modifier.padding(top = 10.dp)) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Spacer(modifier = Modifier.height(8.dp))

@@ -75,6 +75,8 @@ fun SummaryScreen(
     account: AccountEntity?,
     members: List<MemberEntity>,
     transactions: List<TransactionWithMember>,
+    highlightTrendSwitcher: Boolean = false,
+    onTrendPeriodInteracted: () -> Unit = {},
     onMemberClick: (Long) -> Unit,
     onSwitchAccount: () -> Unit
 ) {
@@ -232,7 +234,11 @@ fun SummaryScreen(
                 TrendChartCard(
                     trend = trend,
                     selectedPeriod = trendPeriod,
-                    onSelectPeriod = { trendPeriod = it }
+                    highlightPeriodSwitcher = highlightTrendSwitcher,
+                    onSelectPeriod = {
+                        trendPeriod = it
+                        onTrendPeriodInteracted()
+                    }
                 )
             }
 

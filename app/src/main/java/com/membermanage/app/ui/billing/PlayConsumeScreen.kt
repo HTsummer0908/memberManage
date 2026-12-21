@@ -64,6 +64,8 @@ fun PlayConsumeScreen(
     billingConfigs: List<BillingConfigWithRules>,
     preselectedMemberId: Long?,
     isSubmitting: Boolean = false,
+    isTutorialMode: Boolean = false,
+    onSkipTutorial: () -> Unit = {},
     onBack: () -> Unit,
     onConfirm: (
         memberId: Long,
@@ -146,6 +148,34 @@ fun PlayConsumeScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (isTutorialMode) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "引导 3/5 · 已预选「体验客·小明」，直接点底部「确认扣款」体验",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            androidx.compose.material3.TextButton(onClick = onSkipTutorial) {
+                                Text("跳过")
+                            }
+                        }
+                    }
+                }
+            }
             // 1. 选择成员
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {

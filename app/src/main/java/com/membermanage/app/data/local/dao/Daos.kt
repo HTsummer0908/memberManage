@@ -57,6 +57,9 @@ interface MemberDao {
     @Update
     suspend fun update(member: MemberEntity)
 
+    @Query("DELETE FROM members WHERE id = :memberId AND account_id = :accountId")
+    suspend fun deleteById(accountId: Long, memberId: Long)
+
     @Query("DELETE FROM members WHERE account_id = :accountId")
     suspend fun deleteAllForAccount(accountId: Long)
 

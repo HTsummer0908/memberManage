@@ -87,6 +87,27 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val completedTutorialAccountIds: StateFlow<Set<Long>> =
+        container.sessionPreferences.completedTutorialAccountIds
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    private val _tutorialStep = MutableStateFlow<Int?>(null)
+    val tutorialStep: StateFlow<Int?> = _tutorialStep
+
+    private val _tutorialMemberId = MutableStateFlow<Long?>(null)
+    val tutorialMemberId: StateFlow<Long?> = _tutorialMemberId
+
+    init {
+        viewModelScope.launch {
+            container.sessionPreferences.pendingTutorialCleanup.collect { pending ->
+                if (pending != null && _tutorialStep.value == null) {
+                    container.memberRepository.deleteMember(pending.first, pending.second)
+                    container.sessionPreferences.setPendingTutorialMember(null, null)
+                }
+            }
+        }
+    }
+
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val toastEvents = _toastEvents.asSharedFlow()
 
@@ -360,6 +381,54 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
 
     fun notifyUser(message: String) {
         _toastEvents.tryEmit(message)
+    }
+
+    fun startTutorial() {
+        val accountId = currentAccountId.value ?: return
+        if (_tutorialStep.value != null) return
+        viewModelScope.launch {
+            val existingPending = _tutorialMemberId.value
+            if (existingPending != null) {
+                container.memberRepository.deleteMember(accountId, existingPending)
+            }
+            val res = container.memberRepository.addMember(
+                accountId = accountId,
+                name = "体验客·小明",
+                phone = "",
+                note = "教程演示（完成后自动删除）",
+                initialBalanceCents = 10000L,
+                source = "闲鱼"
+            )
+            res.onSuccess { memberId ->
+                _tutorialMemberId.value = memberId
+                container.sessionPreferences.setPendingTutorialMember(accountId, memberId)
+                _tutorialStep.value = 0
+            }.onFailure {
+                _toastEvents.emit("启动教程失败")
+            }
+        }
+    }
+
+    fun advanceTutorialTo(step: Int) {
+        if (_tutorialStep.value != null) {
+            _tutorialStep.value = step
+        }
+    }
+
+    fun completeOrSkipTutorial(skipped: Boolean) {
+        val accountId = currentAccountId.value
+        val demoMemberId = _tutorialMemberId.value
+        _tutorialStep.value = null
+        _tutorialMemberId.value = null
+        if (accountId == null) return
+        viewModelScope.launch {
+            if (demoMemberId != null) {
+                container.memberRepository.deleteMember(accountId, demoMemberId)
+            }
+            container.sessionPreferences.setPendingTutorialMember(null, null)
+            container.sessionPreferences.markTutorialCompleted(accountId)
+            _toastEvents.emit(if (skipped) "已跳过教程，演示数据已清理" else "教程完成，演示数据已自动清理")
+        }
     }
 }
 
