@@ -9,6 +9,7 @@ import androidx.room.Update
 import com.membermanage.app.data.local.entity.AccountEntity
 import com.membermanage.app.data.local.entity.BillingConfigEntity
 import com.membermanage.app.data.local.entity.BillingConfigWithRules
+import com.membermanage.app.data.local.entity.CustomerSourceEntity
 import com.membermanage.app.data.local.entity.MemberEntity
 import com.membermanage.app.data.local.entity.PriceRuleEntity
 import com.membermanage.app.data.local.entity.TransactionEntity
@@ -57,6 +58,33 @@ interface MemberDao {
     suspend fun update(member: MemberEntity)
 
     @Query("DELETE FROM members WHERE account_id = :accountId")
+    suspend fun deleteAllForAccount(accountId: Long)
+
+    @Query("UPDATE members SET source = :newName WHERE account_id = :accountId AND source = :oldName")
+    suspend fun renameMemberSource(accountId: Long, oldName: String, newName: String)
+}
+
+@Dao
+interface CustomerSourceDao {
+    @Query("SELECT * FROM customer_sources WHERE account_id = :accountId ORDER BY sort_order ASC, id ASC")
+    fun observeSources(accountId: Long): Flow<List<CustomerSourceEntity>>
+
+    @Query("SELECT * FROM customer_sources WHERE account_id = :accountId ORDER BY sort_order ASC, id ASC")
+    suspend fun getSourcesOnce(accountId: Long): List<CustomerSourceEntity>
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(source: CustomerSourceEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAll(sources: List<CustomerSourceEntity>)
+
+    @Update
+    suspend fun update(source: CustomerSourceEntity)
+
+    @Query("DELETE FROM customer_sources WHERE id = :sourceId AND account_id = :accountId")
+    suspend fun deleteById(accountId: Long, sourceId: Long)
+
+    @Query("DELETE FROM customer_sources WHERE account_id = :accountId")
     suspend fun deleteAllForAccount(accountId: Long)
 }
 

@@ -94,7 +94,7 @@ fun AuthScreen(
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "纯离线本地存储 · 多账号数据完全隔离",
+                text = "离线本地多账号记账",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -163,7 +163,7 @@ fun AuthScreen(
                             if (selectedTab == 0) loginUsername = it else registerUsername = it
                             onClearError()
                         },
-                        label = { Text("用户名（用于登录区分）") },
+                        label = { Text("用户名") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -173,7 +173,7 @@ fun AuthScreen(
                         OutlinedTextField(
                             value = displayName,
                             onValueChange = { displayName = it },
-                            label = { Text("账本名称（选填，如：我的桌游吧）") },
+                            label = { Text("账本名称（选填）") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )

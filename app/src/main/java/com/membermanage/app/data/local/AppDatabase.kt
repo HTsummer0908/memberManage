@@ -4,12 +4,16 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.membermanage.app.data.local.dao.AccountDao
 import com.membermanage.app.data.local.dao.BillingDao
+import com.membermanage.app.data.local.dao.CustomerSourceDao
 import com.membermanage.app.data.local.dao.MemberDao
 import com.membermanage.app.data.local.dao.TransactionDao
 import com.membermanage.app.data.local.entity.AccountEntity
 import com.membermanage.app.data.local.entity.BillingConfigEntity
+import com.membermanage.app.data.local.entity.CustomerSourceEntity
 import com.membermanage.app.data.local.entity.MemberEntity
 import com.membermanage.app.data.local.entity.PriceRuleEntity
 import com.membermanage.app.data.local.entity.TransactionEntity
@@ -18,26 +22,50 @@ import com.membermanage.app.data.local.entity.TransactionEntity
     entities = [
         AccountEntity::class,
         MemberEntity::class,
+        CustomerSourceEntity::class,
         BillingConfigEntity::class,
         PriceRuleEntity::class,
         TransactionEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun accountDao(): AccountDao
     abstract fun memberDao(): MemberDao
+    abstract fun customerSourceDao(): CustomerSourceDao
     abstract fun billingDao(): BillingDao
     abstract fun transactionDao(): TransactionDao
 
     companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE members ADD COLUMN source TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS customer_sources (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        account_id INTEGER NOT NULL,
+                        name TEXT NOT NULL,
+                        sort_order INTEGER NOT NULL,
+                        FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_customer_sources_account_id ON customer_sources(account_id)")
+                db.execSQL("INSERT INTO customer_sources (account_id, name, sort_order) SELECT id, '闲鱼', 0 FROM accounts")
+                db.execSQL("INSERT INTO customer_sources (account_id, name, sort_order) SELECT id, '小红书', 1 FROM accounts")
+            }
+        }
+
         fun create(context: Context): AppDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 AppDatabase::class.java,
                 "member_manage.db"
-            ).build()
+            )
+                .addMigrations(MIGRATION_1_2)
+                .build()
         }
     }
 }

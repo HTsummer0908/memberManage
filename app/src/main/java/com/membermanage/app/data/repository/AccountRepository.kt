@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.membermanage.app.data.local.AppDatabase
 import com.membermanage.app.data.local.entity.AccountEntity
 import com.membermanage.app.data.local.entity.BillingConfigEntity
+import com.membermanage.app.data.local.entity.CustomerSourceEntity
 import com.membermanage.app.data.local.entity.PriceRuleEntity
 import com.membermanage.app.data.session.SessionPreferences
 import kotlinx.coroutines.flow.Flow
@@ -18,6 +19,7 @@ class AccountRepository(
 ) {
     private val accountDao = db.accountDao()
     private val billingDao = db.billingDao()
+    private val customerSourceDao = db.customerSourceDao()
 
     val currentAccountId: Flow<Long?> = sessionPreferences.currentAccountId
 
@@ -89,6 +91,12 @@ class AccountRepository(
                             hourlyPriceCents = 3000L,
                             sortOrder = 1
                         )
+                    )
+                )
+                customerSourceDao.insertAll(
+                    listOf(
+                        CustomerSourceEntity(accountId = id, name = "闲鱼", sortOrder = 0),
+                        CustomerSourceEntity(accountId = id, name = "小红书", sortOrder = 1)
                     )
                 )
                 AccountEntity(

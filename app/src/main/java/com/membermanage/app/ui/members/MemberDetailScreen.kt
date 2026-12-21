@@ -11,9 +11,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Archive
@@ -21,8 +25,6 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -40,15 +42,19 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.membermanage.app.data.local.entity.CustomerSourceEntity
 import com.membermanage.app.data.local.entity.MemberEntity
 import com.membermanage.app.data.local.entity.TransactionWithMember
 import com.membermanage.app.domain.summary.SummaryCalculator
+import com.membermanage.app.ui.components.LedgerCard
 import com.membermanage.app.ui.components.MetricItem
 import com.membermanage.app.ui.components.SimpleDatePickerDialog
+import com.membermanage.app.ui.components.StatusPill
 import com.membermanage.app.ui.components.TransactionCard
 import com.membermanage.app.ui.theme.ArrearsRed
 import com.membermanage.app.ui.theme.ExpenseOrange
@@ -63,12 +69,13 @@ import java.time.temporal.TemporalAdjusters
 @Composable
 fun MemberDetailScreen(
     member: MemberEntity?,
+    customerSources: List<CustomerSourceEntity>,
     allTransactions: List<TransactionWithMember>,
     onBack: () -> Unit,
     onPlayConsume: (Long) -> Unit,
     onRecharge: (Long) -> Unit,
     onManualConsume: (Long) -> Unit,
-    onUpdateMember: (memberId: Long, name: String, phone: String, note: String) -> Unit,
+    onUpdateMember: (memberId: Long, name: String, phone: String, note: String, source: String) -> Unit,
     onSetArchived: (memberId: Long, archived: Boolean) -> Unit,
     onVoidTransaction: (Long) -> Unit
 ) {
@@ -86,7 +93,7 @@ fun MemberDetailScreen(
             }
         ) { padding ->
             Column(modifier = Modifier.padding(padding).padding(24.dp)) {
-                Text("未找到该成员信息")
+                Text("未找到该成员")
             }
         }
         return
@@ -142,7 +149,19 @@ fun MemberDetailScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("${member.name} · 个人总结") },
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(member.name, fontWeight = FontWeight.Bold)
+                        if (member.source.isNotBlank()) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            StatusPill(
+                                text = member.source,
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -150,12 +169,12 @@ fun MemberDetailScreen(
                 },
                 actions = {
                     IconButton(onClick = { showEditDialog = true }) {
-                        Icon(Icons.Default.Edit, contentDescription = "编辑信息")
+                        Icon(Icons.Default.Edit, contentDescription = "编辑")
                     }
                     IconButton(onClick = { onSetArchived(member.id, !member.isArchived) }) {
                         Icon(
                             imageVector = if (member.isArchived) Icons.Default.Unarchive else Icons.Default.Archive,
-                            contentDescription = if (member.isArchived) "取消归档" else "归档成员"
+                            contentDescription = if (member.isArchived) "取消归档" else "归档"
                         )
                     }
                 }
@@ -169,16 +188,10 @@ fun MemberDetailScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. 账户总览卡片
             item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
-                    )
-                ) {
+                LedgerCard(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        Text("当前账户余额", style = MaterialTheme.typography.labelMedium)
+                        Text("当前余额", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
                             text = Formatters.formatCents(member.balanceCents),
                             style = MaterialTheme.typography.headlineMedium,
@@ -189,10 +202,11 @@ fun MemberDetailScreen(
                                 else -> MaterialTheme.colorScheme.onSurface
                             }
                         )
-                        if (member.phone.isNotBlank() || member.note.isNotBlank()) {
+                        val meta = listOf(member.phone, member.note).filter { it.isNotBlank() }.joinToString(" · ")
+                        if (meta.isNotBlank()) {
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = listOf(member.phone, member.note).filter { it.isNotBlank() }.joinToString(" · "),
+                                text = meta,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -200,17 +214,17 @@ fun MemberDetailScreen(
                         Spacer(modifier = Modifier.height(12.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             MetricItem(
-                                label = "历史总充值",
+                                label = "累计充值",
                                 value = Formatters.formatCents(member.totalRechargeCents),
                                 modifier = Modifier.weight(1f)
                             )
                             MetricItem(
-                                label = "历史总消费",
+                                label = "累计消费",
                                 value = Formatters.formatCents(member.totalConsumeCents),
                                 modifier = Modifier.weight(1f)
                             )
                             MetricItem(
-                                label = "历史总时长",
+                                label = "游玩时长",
                                 value = Formatters.formatDuration(member.totalPlayMinutes),
                                 modifier = Modifier.weight(1f)
                             )
@@ -219,41 +233,45 @@ fun MemberDetailScreen(
                 }
             }
 
-            // 2. 快捷操作
             if (!member.isArchived) {
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Button(onClick = { onPlayConsume(member.id) }, modifier = Modifier.weight(1f)) {
+                        Button(
+                            onClick = { onPlayConsume(member.id) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
                             Text("游玩计费")
                         }
-                        OutlinedButton(onClick = { onRecharge(member.id) }, modifier = Modifier.weight(1f)) {
+                        OutlinedButton(
+                            onClick = { onRecharge(member.id) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
                             Text("充值")
                         }
-                        OutlinedButton(onClick = { onManualConsume(member.id) }, modifier = Modifier.weight(1f)) {
-                            Text("其他消费")
+                        OutlinedButton(
+                            onClick = { onManualConsume(member.id) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("其他")
                         }
                     }
                 }
             }
 
-            // 3. 单一用户时间段总结
             item {
-                Card(modifier = Modifier.fillMaxWidth()) {
+                LedgerCard {
                     Column(modifier = Modifier.padding(14.dp)) {
-                        Text(
-                            text = "单人时段总结",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            listOf("全部时间", "本月", "本周", "自定义").forEachIndexed { idx, label ->
+                            listOf("全部", "本月", "本周", "自定义").forEachIndexed { idx, label ->
                                 FilterChip(
                                     selected = periodFilter == idx,
                                     onClick = { periodFilter = idx },
@@ -273,30 +291,30 @@ fun MemberDetailScreen(
                             }
                         }
                         Spacer(modifier = Modifier.height(10.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Row(Modifier.fillMaxWidth()) {
                             MetricItem(
-                                label = "期间充值",
+                                label = "充值",
                                 value = Formatters.formatCents(singleSummary.periodRechargeCents),
                                 valueColor = IncomeGreen,
                                 modifier = Modifier.weight(1f)
                             )
                             MetricItem(
-                                label = "期间消费",
+                                label = "消费",
                                 value = Formatters.formatCents(singleSummary.periodConsumeCents),
                                 valueColor = ExpenseOrange,
                                 modifier = Modifier.weight(1f)
                             )
                             MetricItem(
-                                label = "期间游玩",
+                                label = "时长",
                                 value = Formatters.formatDuration(singleSummary.periodPlayMinutes),
                                 modifier = Modifier.weight(1f)
                             )
                         }
                         Spacer(modifier = Modifier.height(10.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Row(Modifier.fillMaxWidth()) {
                             MetricItem(
-                                label = "消费次数",
-                                value = "${singleSummary.consumeCount} 次",
+                                label = "消费次",
+                                value = "${singleSummary.consumeCount}",
                                 modifier = Modifier.weight(1f)
                             )
                             MetricItem(
@@ -318,10 +336,10 @@ fun MemberDetailScreen(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "个人流水明细 (${memberTransactions.size})",
+                        text = "明细 · ${memberTransactions.size}",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -335,11 +353,14 @@ fun MemberDetailScreen(
 
             if (memberTransactions.isEmpty()) {
                 item {
-                    Text(
-                        text = "所选时间段内暂无流水记录",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    LedgerCard {
+                        Text(
+                            text = "暂无流水",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(20.dp)
+                        )
+                    }
                 }
             } else {
                 items(memberTransactions, key = { it.transaction.id }) { item ->
@@ -377,21 +398,48 @@ fun MemberDetailScreen(
     }
 
     if (showEditDialog) {
-        var editName by remember { mutableStateOf(member.name) }
-        var editPhone by remember { mutableStateOf(member.phone) }
-        var editNote by remember { mutableStateOf(member.note) }
+        var editName by remember(member.id) { mutableStateOf(member.name) }
+        var editPhone by remember(member.id) { mutableStateOf(member.phone) }
+        var editNote by remember(member.id) { mutableStateOf(member.note) }
+        var editSource by remember(member.id) { mutableStateOf(member.source) }
         AlertDialog(
             onDismissRequest = { showEditDialog = false },
-            title = { Text("编辑成员信息") },
+            title = { Text("编辑成员") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     OutlinedTextField(
                         value = editName,
                         onValueChange = { editName = it },
-                        label = { Text("姓名 / 昵称 *") },
+                        label = { Text("姓名 *") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (customerSources.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "客户来源",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                customerSources.forEach { src ->
+                                    FilterChip(
+                                        selected = editSource == src.name,
+                                        onClick = {
+                                            editSource = if (editSource == src.name) "" else src.name
+                                        },
+                                        label = { Text(src.name) }
+                                    )
+                                }
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = editPhone,
                         onValueChange = { editPhone = it },
@@ -412,7 +460,7 @@ fun MemberDetailScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        onUpdateMember(member.id, editName, editPhone, editNote)
+                        onUpdateMember(member.id, editName, editPhone, editNote, editSource)
                         showEditDialog = false
                     },
                     enabled = editName.isNotBlank()

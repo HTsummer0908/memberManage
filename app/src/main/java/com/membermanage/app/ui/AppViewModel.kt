@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.membermanage.app.AppContainer
 import com.membermanage.app.data.local.entity.AccountEntity
 import com.membermanage.app.data.local.entity.BillingConfigWithRules
+import com.membermanage.app.data.local.entity.CustomerSourceEntity
 import com.membermanage.app.data.local.entity.MemberEntity
 import com.membermanage.app.data.local.entity.TransactionWithMember
 import com.membermanage.app.data.repository.RuleDraft
@@ -68,6 +69,12 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val customerSources: StateFlow<List<CustomerSourceEntity>> = currentAccountId
+        .flatMapLatest { id ->
+            if (id == null) flowOf(emptyList()) else container.customerSourceRepository.observeSources(id)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val billingConfigs: StateFlow<List<BillingConfigWithRules>> = currentAccountId
         .flatMapLatest { id ->
             if (id == null) flowOf(emptyList()) else container.billingRepository.observeConfigs(id)
@@ -99,28 +106,63 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         phone: String,
         note: String,
         initialBalanceCents: Long,
+        source: String = "",
         onSuccess: (Long) -> Unit = {}
     ) {
         val accountId = requireAccountId() ?: return
         viewModelScope.launch {
-            container.memberRepository.addMember(accountId, name, phone, note, initialBalanceCents)
+            container.memberRepository.addMember(accountId, name, phone, note, initialBalanceCents, source)
                 .onSuccess { newId ->
-                    _toastEvents.emit("已添加成员「${name.trim()}」")
+                    _toastEvents.emit("已添加「${name.trim()}」")
                     onSuccess(newId)
                 }
-                .onFailure { _toastEvents.emit(it.message ?: "添加成员失败") }
+                .onFailure { _toastEvents.emit(it.message ?: "添加失败") }
         }
     }
 
-    fun updateMemberInfo(memberId: Long, name: String, phone: String, note: String, onSuccess: () -> Unit = {}) {
+    fun updateMemberInfo(
+        memberId: Long,
+        name: String,
+        phone: String,
+        note: String,
+        source: String = "",
+        onSuccess: () -> Unit = {}
+    ) {
         val accountId = requireAccountId() ?: return
         viewModelScope.launch {
-            container.memberRepository.updateMemberInfo(accountId, memberId, name, phone, note)
+            container.memberRepository.updateMemberInfo(accountId, memberId, name, phone, note, source)
                 .onSuccess {
-                    _toastEvents.emit("成员信息已更新")
+                    _toastEvents.emit("已更新成员信息")
                     onSuccess()
                 }
                 .onFailure { _toastEvents.emit(it.message ?: "更新失败") }
+        }
+    }
+
+    fun addCustomerSource(name: String) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.customerSourceRepository.addSource(accountId, name)
+                .onSuccess { _toastEvents.emit("已添加来源「${name.trim()}」") }
+                .onFailure { _toastEvents.emit(it.message ?: "添加失败") }
+        }
+    }
+
+    fun renameCustomerSource(sourceId: Long, newName: String) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.customerSourceRepository.renameSource(accountId, sourceId, newName)
+                .onSuccess { _toastEvents.emit("已更新来源") }
+                .onFailure { _toastEvents.emit(it.message ?: "修改失败") }
+        }
+    }
+
+    fun deleteCustomerSource(sourceId: Long) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.customerSourceRepository.deleteSource(accountId, sourceId)
+                .onSuccess { _toastEvents.emit("已删除来源") }
+                .onFailure { _toastEvents.emit(it.message ?: "删除失败") }
         }
     }
 

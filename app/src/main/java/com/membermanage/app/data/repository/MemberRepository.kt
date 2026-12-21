@@ -22,7 +22,8 @@ class MemberRepository(private val db: AppDatabase) {
         name: String,
         phone: String,
         note: String,
-        initialBalanceCents: Long = 0L
+        initialBalanceCents: Long = 0L,
+        source: String = ""
     ): Result<Long> {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) {
@@ -39,6 +40,7 @@ class MemberRepository(private val db: AppDatabase) {
                         accountId = accountId,
                         name = trimmed,
                         phone = phone.trim(),
+                        source = source.trim(),
                         note = note.trim(),
                         balanceCents = initialBalanceCents,
                         totalRechargeCents = initialBalanceCents,
@@ -69,7 +71,8 @@ class MemberRepository(private val db: AppDatabase) {
         memberId: Long,
         name: String,
         phone: String,
-        note: String
+        note: String,
+        source: String = ""
     ): Result<Unit> {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) {
@@ -82,6 +85,7 @@ class MemberRepository(private val db: AppDatabase) {
                 existing.copy(
                     name = trimmed,
                     phone = phone.trim(),
+                    source = source.trim(),
                     note = note.trim(),
                     updatedAt = System.currentTimeMillis()
                 )

@@ -44,6 +44,7 @@ data class MemberEntity(
     @ColumnInfo(name = "account_id") val accountId: Long,
     val name: String,
     val phone: String = "",
+    val source: String = "",
     val note: String = "",
     @ColumnInfo(name = "balance_cents") val balanceCents: Long = 0L,
     @ColumnInfo(name = "total_recharge_cents") val totalRechargeCents: Long = 0L,
@@ -148,6 +149,25 @@ data class TransactionEntity(
     val note: String = "",
     @ColumnInfo(name = "is_voided") val isVoided: Boolean = false,
     @ColumnInfo(name = "created_at") val createdAt: Long
+)
+
+@Entity(
+    tableName = "customer_sources",
+    foreignKeys = [
+        ForeignKey(
+            entity = AccountEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["account_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["account_id"])]
+)
+data class CustomerSourceEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    @ColumnInfo(name = "account_id") val accountId: Long,
+    val name: String,
+    @ColumnInfo(name = "sort_order") val sortOrder: Int = 0
 )
 
 data class BillingConfigWithRules(

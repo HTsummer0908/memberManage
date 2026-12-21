@@ -156,7 +156,7 @@ fun RechargeScreen(
                         OutlinedTextField(
                             value = amountInput,
                             onValueChange = { amountInput = it },
-                            label = { Text("实充金额（元）") },
+                            label = { Text("实充金额 (元)") },
                             isError = isAmountInvalid,
                             supportingText = if (isAmountInvalid) {
                                 { Text("请输入有效正数金额（最多两位小数）") }
@@ -169,7 +169,7 @@ fun RechargeScreen(
                         OutlinedTextField(
                             value = giftInput,
                             onValueChange = { giftInput = it },
-                            label = { Text("赠送金额（元，选填）") },
+                            label = { Text("赠送金额 (元)") },
                             isError = isGiftInvalid,
                             supportingText = if (isGiftInvalid) {
                                 { Text("请输入有效非负金额（最多两位小数）") }
@@ -182,7 +182,7 @@ fun RechargeScreen(
                         OutlinedTextField(
                             value = note,
                             onValueChange = { note = it },
-                            label = { Text("备注（选填，如微信/现金）") },
+                            label = { Text("备注") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )

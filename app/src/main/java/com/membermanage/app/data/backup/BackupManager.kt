@@ -3,6 +3,7 @@ package com.membermanage.app.data.backup
 import androidx.room.withTransaction
 import com.membermanage.app.data.local.AppDatabase
 import com.membermanage.app.data.local.entity.BillingConfigEntity
+import com.membermanage.app.data.local.entity.CustomerSourceEntity
 import com.membermanage.app.data.local.entity.MemberEntity
 import com.membermanage.app.data.local.entity.PriceRuleEntity
 import com.membermanage.app.data.local.entity.TransactionEntity
@@ -11,14 +12,21 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 @Serializable
+data class BackupCustomerSource(
+    val name: String,
+    val sortOrder: Int = 0
+)
+
+@Serializable
 data class AccountBackupPayload(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val exportedAt: Long,
     val accountUsername: String,
     val accountDisplayName: String,
     val members: List<BackupMember>,
     val billingConfigs: List<BackupBillingConfig>,
-    val transactions: List<BackupTransaction>
+    val transactions: List<BackupTransaction>,
+    val customerSources: List<BackupCustomerSource> = emptyList()
 )
 
 @Serializable
@@ -26,6 +34,7 @@ data class BackupMember(
     val originalId: Long,
     val name: String,
     val phone: String = "",
+    val source: String = "",
     val note: String = "",
     val balanceCents: Long,
     val totalRechargeCents: Long,
@@ -89,6 +98,7 @@ class BackupManager(private val db: AppDatabase) {
             val members = db.memberDao().getMembersOnce(accountId)
             val configs = db.billingDao().getConfigsWithRulesOnce(accountId)
             val transactions = db.transactionDao().getTransactionsOnce(accountId)
+            val sources = db.customerSourceDao().getSourcesOnce(accountId)
 
             val payload = AccountBackupPayload(
                 exportedAt = System.currentTimeMillis(),
@@ -99,6 +109,7 @@ class BackupManager(private val db: AppDatabase) {
                         originalId = it.id,
                         name = it.name,
                         phone = it.phone,
+                        source = it.source,
                         note = it.note,
                         balanceCents = it.balanceCents,
                         totalRechargeCents = it.totalRechargeCents,
@@ -146,6 +157,9 @@ class BackupManager(private val db: AppDatabase) {
                         isVoided = t.isVoided,
                         createdAt = t.createdAt
                     )
+                },
+                customerSources = sources.map { s ->
+                    BackupCustomerSource(name = s.name, sortOrder = s.sortOrder)
                 }
             )
             json.encodeToString(payload)
@@ -155,7 +169,7 @@ class BackupManager(private val db: AppDatabase) {
     suspend fun importAccountJson(accountId: Long, rawJson: String): Result<String> {
         return runCatching {
             val payload = json.decodeFromString<AccountBackupPayload>(rawJson)
-            if (payload.schemaVersion > 1) {
+            if (payload.schemaVersion > 2) {
                 throw IllegalArgumentException("备份文件版本过高，请升级应用后导入")
             }
 
@@ -163,11 +177,25 @@ class BackupManager(private val db: AppDatabase) {
                 val txDao = db.transactionDao()
                 val memberDao = db.memberDao()
                 val billingDao = db.billingDao()
+                val sourceDao = db.customerSourceDao()
 
                 // Clear current account data before restoring
                 txDao.deleteAllForAccount(accountId)
                 memberDao.deleteAllForAccount(accountId)
                 billingDao.deleteAllConfigsForAccount(accountId)
+                sourceDao.deleteAllForAccount(accountId)
+
+                val sourceEntities = if (payload.customerSources.isEmpty()) {
+                    listOf(
+                        CustomerSourceEntity(accountId = accountId, name = "闲鱼", sortOrder = 0),
+                        CustomerSourceEntity(accountId = accountId, name = "小红书", sortOrder = 1)
+                    )
+                } else {
+                    payload.customerSources.mapIndexed { idx, s ->
+                        CustomerSourceEntity(accountId = accountId, name = s.name, sortOrder = idx)
+                    }
+                }
+                sourceDao.insertAll(sourceEntities)
 
                 val memberIdMap = mutableMapOf<Long, Long>()
                 for (m in payload.members) {
@@ -176,6 +204,7 @@ class BackupManager(private val db: AppDatabase) {
                             accountId = accountId,
                             name = m.name,
                             phone = m.phone,
+                            source = m.source,
                             note = m.note,
                             balanceCents = m.balanceCents,
                             totalRechargeCents = m.totalRechargeCents,

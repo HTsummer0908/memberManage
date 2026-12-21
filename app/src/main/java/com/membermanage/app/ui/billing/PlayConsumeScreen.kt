@@ -158,7 +158,7 @@ fun PlayConsumeScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                         if (activeMembers.isEmpty()) {
                             Text(
-                                text = "当前暂无可用成员，请先在首页或成员页添加成员。",
+                                text = "暂无可用成员，请先建档。",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = ArrearsRed
                             )
@@ -293,7 +293,7 @@ fun PlayConsumeScreen(
 
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "快捷设置结束时间（基于开始时间）：",
+                            text = "快捷时长",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -423,7 +423,7 @@ fun PlayConsumeScreen(
                                     finalAmountInput = it
                                     userEditedAmount = true
                                 },
-                                label = { Text("实扣金额（元，默认按系统计算，可微调抹零）") },
+                                label = { Text("实扣金额 (元)") },
                                 isError = isAmountError || finalAmountInput.isBlank(),
                                 supportingText = if (isAmountError || finalAmountInput.isBlank()) {
                                     { Text("请输入有效非负金额（最多两位小数）") }
@@ -438,7 +438,7 @@ fun PlayConsumeScreen(
                             OutlinedTextField(
                                 value = note,
                                 onValueChange = { note = it },
-                                label = { Text("备注（选填，如桌号/同伴等）") },
+                                label = { Text("备注") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )

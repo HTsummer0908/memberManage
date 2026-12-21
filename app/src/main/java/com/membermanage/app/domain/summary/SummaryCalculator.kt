@@ -4,6 +4,42 @@ import com.membermanage.app.data.local.entity.MemberEntity
 import com.membermanage.app.data.local.entity.TransactionEntity
 import com.membermanage.app.data.local.entity.TransactionType
 import com.membermanage.app.data.local.entity.TransactionWithMember
+import java.time.Instant
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+enum class TrendPeriod(val label: String) {
+    WEEK("近一周"),
+    MONTH("近一月"),
+    YEAR("近一年")
+}
+
+data class ChartPoint(
+    val label: String,
+    val tooltipLabel: String,
+    val consumeCents: Long,
+    val rechargeCents: Long,
+    val playMinutes: Int,
+    val txCount: Int
+)
+
+data class ConsumptionTrend(
+    val period: TrendPeriod,
+    val points: List<ChartPoint>,
+    val totalConsumeCents: Long,
+    val totalRechargeCents: Long,
+    val totalPlayMinutes: Int,
+    val consumeCount: Int
+)
+
+data class SourceSummary(
+    val sourceName: String,
+    val memberCount: Int,
+    val totalConsumeCents: Long,
+    val totalBalanceCents: Long
+)
 
 data class AllUsersSummary(
     val totalMembers: Int,
@@ -212,6 +248,120 @@ object SummaryCalculator {
             avgConsumeCents = if (consumeCount > 0) consumeCents / consumeCount else 0L,
             avgPlayMinutes = if (playCount > 0) playMinutes / playCount else 0
         )
+    }
+
+    fun calculateTrend(
+        transactions: List<TransactionWithMember>,
+        period: TrendPeriod,
+        today: LocalDate = LocalDate.now(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): ConsumptionTrend {
+        val dateFmt = DateTimeFormatter.ofPattern("MM-dd")
+        val dayShortFmt = DateTimeFormatter.ofPattern("M/d")
+        val monthFmt = DateTimeFormatter.ofPattern("M月")
+        val fullMonthFmt = DateTimeFormatter.ofPattern("yyyy-MM")
+
+        val activeTxs = transactions.asSequence()
+            .map { it.transaction }
+            .filter { !it.isVoided }
+            .toList()
+
+        val points: List<ChartPoint> = when (period) {
+            TrendPeriod.WEEK -> {
+                val dates = (6L downTo 0L).map { today.minusDays(it) }
+                val grouped = activeTxs.groupBy {
+                    Instant.ofEpochMilli(effectiveTimeMillis(it)).atZone(zoneId).toLocalDate()
+                }
+                dates.mapIndexed { idx, date ->
+                    val bucket = grouped[date].orEmpty()
+                    val consume = bucket.filter {
+                        it.type == TransactionType.PLAY_CONSUME || it.type == TransactionType.MANUAL_CONSUME
+                    }
+                    val recharge = bucket.filter { it.type == TransactionType.RECHARGE }
+                    ChartPoint(
+                        label = if (idx == dates.lastIndex) "今天" else date.format(dayShortFmt),
+                        tooltipLabel = date.format(dateFmt),
+                        consumeCents = consume.sumOf { it.amountCents },
+                        rechargeCents = recharge.sumOf { it.amountCents },
+                        playMinutes = consume.sumOf { it.durationMinutes },
+                        txCount = consume.size
+                    )
+                }
+            }
+
+            TrendPeriod.MONTH -> {
+                val dates = (29L downTo 0L).map { today.minusDays(it) }
+                val grouped = activeTxs.groupBy {
+                    Instant.ofEpochMilli(effectiveTimeMillis(it)).atZone(zoneId).toLocalDate()
+                }
+                dates.mapIndexed { idx, date ->
+                    val bucket = grouped[date].orEmpty()
+                    val consume = bucket.filter {
+                        it.type == TransactionType.PLAY_CONSUME || it.type == TransactionType.MANUAL_CONSUME
+                    }
+                    val recharge = bucket.filter { it.type == TransactionType.RECHARGE }
+                    val axisLabel = when {
+                        idx == dates.lastIndex -> "今"
+                        idx % 7 == 0 -> date.format(dayShortFmt)
+                        else -> ""
+                    }
+                    ChartPoint(
+                        label = axisLabel,
+                        tooltipLabel = date.format(dateFmt),
+                        consumeCents = consume.sumOf { it.amountCents },
+                        rechargeCents = recharge.sumOf { it.amountCents },
+                        playMinutes = consume.sumOf { it.durationMinutes },
+                        txCount = consume.size
+                    )
+                }
+            }
+
+            TrendPeriod.YEAR -> {
+                val currentMonth = YearMonth.from(today)
+                val months = (11L downTo 0L).map { currentMonth.minusMonths(it) }
+                val grouped = activeTxs.groupBy {
+                    YearMonth.from(Instant.ofEpochMilli(effectiveTimeMillis(it)).atZone(zoneId))
+                }
+                months.map { ym ->
+                    val bucket = grouped[ym].orEmpty()
+                    val consume = bucket.filter {
+                        it.type == TransactionType.PLAY_CONSUME || it.type == TransactionType.MANUAL_CONSUME
+                    }
+                    val recharge = bucket.filter { it.type == TransactionType.RECHARGE }
+                    ChartPoint(
+                        label = ym.format(monthFmt),
+                        tooltipLabel = ym.format(fullMonthFmt),
+                        consumeCents = consume.sumOf { it.amountCents },
+                        rechargeCents = recharge.sumOf { it.amountCents },
+                        playMinutes = consume.sumOf { it.durationMinutes },
+                        txCount = consume.size
+                    )
+                }
+            }
+        }
+
+        return ConsumptionTrend(
+            period = period,
+            points = points,
+            totalConsumeCents = points.sumOf { it.consumeCents },
+            totalRechargeCents = points.sumOf { it.rechargeCents },
+            totalPlayMinutes = points.sumOf { it.playMinutes },
+            consumeCount = points.sumOf { it.txCount }
+        )
+    }
+
+    fun calculateSourceBreakdown(members: List<MemberEntity>): List<SourceSummary> {
+        return members
+            .groupBy { it.source.trim().ifEmpty { "未填写" } }
+            .map { (src, list) ->
+                SourceSummary(
+                    sourceName = src,
+                    memberCount = list.size,
+                    totalConsumeCents = list.sumOf { it.totalConsumeCents },
+                    totalBalanceCents = list.sumOf { it.balanceCents }
+                )
+            }
+            .sortedByDescending { it.totalConsumeCents }
     }
 
     private class MutableMemberAccumulator(

@@ -279,7 +279,7 @@ fun BillingConfigEditScreen(
                         OutlinedTextField(
                             value = name,
                             onValueChange = { name = it },
-                            label = { Text("方案名称 *（如：日常价 / 周末价）") },
+                            label = { Text("方案名称 *") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -287,7 +287,7 @@ fun BillingConfigEditScreen(
                         OutlinedTextField(
                             value = defaultPriceInput,
                             onValueChange = { defaultPriceInput = it },
-                            label = { Text("兜底单价（元/小时，未覆盖时段使用）") },
+                            label = { Text("默认单价 (元/时)") },
                             isError = defaultPriceInput.isNotBlank() && parsedDefaultPrice == null,
                             supportingText = if (defaultPriceInput.isNotBlank() && parsedDefaultPrice == null) {
                                 { Text("请输入有效非负价格（最多两位小数）") }
@@ -298,7 +298,7 @@ fun BillingConfigEditScreen(
                         )
 
                         Text(
-                            text = "计费时长粒度（按每时长可配置）：",
+                            text = "计费步长",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Medium
                         )

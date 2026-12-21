@@ -1,6 +1,5 @@
 package com.membermanage.app.ui.members
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -15,12 +14,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
@@ -29,7 +30,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -44,7 +44,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.membermanage.app.data.local.entity.CustomerSourceEntity
 import com.membermanage.app.data.local.entity.MemberEntity
+import com.membermanage.app.ui.components.LedgerCard
+import com.membermanage.app.ui.components.StatusPill
 import com.membermanage.app.ui.theme.ArrearsRed
 import com.membermanage.app.ui.theme.IncomeGreen
 import com.membermanage.app.util.Formatters
@@ -53,22 +56,26 @@ import com.membermanage.app.util.Formatters
 @Composable
 fun MembersScreen(
     members: List<MemberEntity>,
+    customerSources: List<CustomerSourceEntity>,
     onMemberClick: (Long) -> Unit,
     onQuickPlayConsume: (Long) -> Unit,
     onQuickRecharge: (Long) -> Unit,
-    onAddMember: (name: String, phone: String, note: String, initialBalanceCents: Long) -> Unit
+    onAddMember: (name: String, phone: String, note: String, initialBalanceCents: Long, source: String) -> Unit
 ) {
     var search by remember { mutableStateOf("") }
-    var sortMode by remember { mutableIntStateOf(0) } // 0=最近更新, 1=余额升序, 2=消费降序, 3=时长降序
+    var sortMode by remember { mutableIntStateOf(0) } // 0=最近, 1=余额少, 2=消费多, 3=时长长
+    var selectedSourceFilter by remember { mutableStateOf<String?>(null) }
     var showArchived by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
 
-    val displayedMembers = remember(members, search, sortMode, showArchived) {
+    val displayedMembers = remember(members, search, sortMode, showArchived, selectedSourceFilter) {
         val base = members.filter { m ->
             (showArchived || !m.isArchived) &&
+                (selectedSourceFilter == null || m.source == selectedSourceFilter) &&
                 (search.isBlank() ||
                     m.name.contains(search, ignoreCase = true) ||
                     m.phone.contains(search, ignoreCase = true) ||
+                    m.source.contains(search, ignoreCase = true) ||
                     m.note.contains(search, ignoreCase = true))
         }
         when (sortMode) {
@@ -83,16 +90,20 @@ fun MembersScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = "成员管理 (${members.count { !it.isArchived }})",
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("成员", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = " · ${members.count { !it.isArchived }}",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             )
         },
         floatingActionButton = {
             FloatingActionButton(onClick = { showAddDialog = true }) {
-                Icon(Icons.Default.Add, contentDescription = "新增成员")
+                Icon(Icons.Default.Add, contentDescription = "新客")
             }
         }
     ) { padding ->
@@ -101,13 +112,14 @@ fun MembersScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },
-                    placeholder = { Text("搜索成员姓名、手机号或备注") },
+                    placeholder = { Text("搜姓名 / 手机 / 来源") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(modifier = Modifier.height(8.dp))
@@ -115,7 +127,7 @@ fun MembersScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    listOf("最近更新", "余额最少", "消费最多", "时长最长").forEachIndexed { idx, label ->
+                    listOf("最近", "余额少", "消费多", "时长长").forEachIndexed { idx, label ->
                         FilterChip(
                             selected = sortMode == idx,
                             onClick = { sortMode = idx },
@@ -125,24 +137,47 @@ fun MembersScreen(
                     FilterChip(
                         selected = showArchived,
                         onClick = { showArchived = !showArchived },
-                        label = { Text("显示归档") }
+                        label = { Text("含归档") }
                     )
+                }
+                if (customerSources.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedSourceFilter == null,
+                            onClick = { selectedSourceFilter = null },
+                            label = { Text("全部来源") }
+                        )
+                        customerSources.forEach { src ->
+                            FilterChip(
+                                selected = selectedSourceFilter == src.name,
+                                onClick = {
+                                    selectedSourceFilter = if (selectedSourceFilter == src.name) null else src.name
+                                },
+                                label = { Text(src.name) }
+                            )
+                        }
+                    }
                 }
             }
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 84.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (displayedMembers.isEmpty()) {
                     item {
-                        Text(
-                            text = "暂无符合条件的成员，点击右下角「+」新增成员。",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 24.dp)
-                        )
+                        LedgerCard {
+                            Text(
+                                text = "暂无成员，点「+」添加",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(24.dp)
+                            )
+                        }
                     }
                 } else {
                     items(displayedMembers, key = { it.id }) { member ->
@@ -160,9 +195,10 @@ fun MembersScreen(
 
     if (showAddDialog) {
         AddMemberDialog(
+            customerSources = customerSources,
             onDismiss = { showAddDialog = false },
-            onConfirm = { name, phone, note, initialCents ->
-                onAddMember(name, phone, note, initialCents)
+            onConfirm = { name, phone, note, initialCents, source ->
+                onAddMember(name, phone, note, initialCents, source)
                 showAddDialog = false
             }
         )
@@ -176,35 +212,37 @@ private fun MemberItemCard(
     onQuickPlay: () -> Unit,
     onQuickRecharge: () -> Unit
 ) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-    ) {
+    LedgerCard(onClick = onClick) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
                     Text(
                         text = member.name,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
+                    if (member.source.isNotBlank()) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        StatusPill(
+                            text = member.source,
+                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                            contentColor = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     if (member.isArchived) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = MaterialTheme.shapes.small
-                        ) {
-                            Text(
-                                text = "已归档",
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        StatusPill(
+                            text = "归档",
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
                 Text(
@@ -222,15 +260,16 @@ private fun MemberItemCard(
             Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-                text = "累计充值 ${Formatters.formatCents(member.totalRechargeCents)} · 累计消费 ${Formatters.formatCents(member.totalConsumeCents)} · 时长 ${Formatters.formatDuration(member.totalPlayMinutes)}",
+                text = "充 ${Formatters.formatCents(member.totalRechargeCents)} · 消 ${Formatters.formatCents(member.totalConsumeCents)} · ${Formatters.formatDuration(member.totalPlayMinutes)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            if (member.phone.isNotBlank() || member.note.isNotBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
+            val meta = listOf(member.phone, member.note).filter { it.isNotBlank() }.joinToString(" · ")
+            if (meta.isNotBlank()) {
+                Spacer(modifier = Modifier.height(3.dp))
                 Text(
-                    text = listOf(member.phone, member.note).filter { it.isNotBlank() }.joinToString(" · "),
+                    text = meta,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -245,13 +284,15 @@ private fun MemberItemCard(
                     OutlinedButton(
                         onClick = onQuickPlay,
                         modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(vertical = 6.dp)
                     ) {
-                        Text("游玩计费")
+                        Text("记游玩")
                     }
                     OutlinedButton(
                         onClick = onQuickRecharge,
                         modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(vertical = 6.dp)
                     ) {
                         Text("充值")
@@ -262,34 +303,65 @@ private fun MemberItemCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AddMemberDialog(
+    customerSources: List<CustomerSourceEntity>,
     onDismiss: () -> Unit,
-    onConfirm: (name: String, phone: String, note: String, initialBalanceCents: Long) -> Unit
+    onConfirm: (name: String, phone: String, note: String, initialBalanceCents: Long, source: String) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
+    var selectedSource by remember(customerSources) {
+        mutableStateOf(customerSources.firstOrNull()?.name.orEmpty())
+    }
     var initialInput by remember { mutableStateOf("") }
     val parsedInitialCents = if (initialInput.isBlank()) 0L else Formatters.parseYuanToCents(initialInput)
     val isInitialInvalid = initialInput.isNotBlank() && parsedInitialCents == null
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("新增成员") },
+        title = { Text("新客建档", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("姓名 / 昵称 *") },
+                    label = { Text("姓名 *") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (customerSources.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "客户来源",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            customerSources.forEach { src ->
+                                FilterChip(
+                                    selected = selectedSource == src.name,
+                                    onClick = {
+                                        selectedSource = if (selectedSource == src.name) "" else src.name
+                                    },
+                                    label = { Text(src.name) }
+                                )
+                            }
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = phone,
                     onValueChange = { phone = it },
-                    label = { Text("手机号（选填）") },
+                    label = { Text("手机号") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     modifier = Modifier.fillMaxWidth()
@@ -297,7 +369,7 @@ fun AddMemberDialog(
                 OutlinedTextField(
                     value = initialInput,
                     onValueChange = { initialInput = it },
-                    label = { Text("初始余额（元，选填默认 0）") },
+                    label = { Text("初始余额 (元)") },
                     isError = isInitialInvalid,
                     supportingText = if (isInitialInvalid) {
                         { Text("请输入有效非负金额（最多两位小数）") }
@@ -309,7 +381,7 @@ fun AddMemberDialog(
                 OutlinedTextField(
                     value = note,
                     onValueChange = { note = it },
-                    label = { Text("备注（选填）") },
+                    label = { Text("备注") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -319,7 +391,7 @@ fun AddMemberDialog(
             TextButton(
                 onClick = {
                     val initCents = parsedInitialCents ?: return@TextButton
-                    onConfirm(name, phone, note, initCents)
+                    onConfirm(name, phone, note, initCents, selectedSource)
                 },
                 enabled = name.isNotBlank() && parsedInitialCents != null
             ) {

@@ -6,6 +6,8 @@ import com.membermanage.app.data.local.entity.TransactionType
 import com.membermanage.app.data.local.entity.TransactionWithMember
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneId
 
 class SummaryCalculatorTest {
 
@@ -155,5 +157,70 @@ class SummaryCalculatorTest {
         val singleToday = SummaryCalculator.calculateSingleUser(memberA, txs, 40_000L, 60_000L)
         assertEquals(0L, singleToday.periodConsumeCents)
         assertEquals(0, singleToday.periodPlayMinutes)
+    }
+
+    @Test
+    fun `trend chart buckets week, month, and year properly`() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val today = LocalDate.of(2026, 12, 21)
+        val todayStart = today.atTime(10, 0).atZone(zone).toInstant().toEpochMilli()
+        val threeDaysAgo = today.minusDays(3).atTime(15, 0).atZone(zone).toInstant().toEpochMilli()
+        val twoMonthsAgo = today.minusMonths(2).atTime(14, 0).atZone(zone).toInstant().toEpochMilli()
+
+        val txs = listOf(
+            TransactionWithMember(
+                transaction = TransactionEntity(
+                    id = 1L, accountId = 1L, memberId = 1L,
+                    type = TransactionType.PLAY_CONSUME,
+                    amountCents = 2000L, balanceAfterCents = 8000L,
+                    startTimeMillis = todayStart, durationMinutes = 60, createdAt = todayStart
+                ),
+                memberName = "张三"
+            ),
+            TransactionWithMember(
+                transaction = TransactionEntity(
+                    id = 2L, accountId = 1L, memberId = 1L,
+                    type = TransactionType.MANUAL_CONSUME,
+                    amountCents = 1500L, balanceAfterCents = 6500L,
+                    createdAt = threeDaysAgo
+                ),
+                memberName = "张三"
+            ),
+            TransactionWithMember(
+                transaction = TransactionEntity(
+                    id = 3L, accountId = 1L, memberId = 1L,
+                    type = TransactionType.PLAY_CONSUME,
+                    amountCents = 5000L, balanceAfterCents = 1500L,
+                    startTimeMillis = twoMonthsAgo, durationMinutes = 120, createdAt = twoMonthsAgo
+                ),
+                memberName = "张三"
+            )
+        )
+
+        val week = SummaryCalculator.calculateTrend(txs, TrendPeriod.WEEK, today, zone)
+        assertEquals(7, week.points.size)
+        assertEquals(3500L, week.totalConsumeCents)
+        assertEquals(2000L, week.points.last().consumeCents)
+
+        val month = SummaryCalculator.calculateTrend(txs, TrendPeriod.MONTH, today, zone)
+        assertEquals(30, month.points.size)
+        assertEquals(3500L, month.totalConsumeCents)
+
+        val year = SummaryCalculator.calculateTrend(txs, TrendPeriod.YEAR, today, zone)
+        assertEquals(12, year.points.size)
+        assertEquals(8500L, year.totalConsumeCents)
+    }
+
+    @Test
+    fun `source breakdown groups members by customer source`() {
+        val m1 = memberA.copy(source = "闲鱼")
+        val m2 = memberB.copy(source = "小红书")
+        val m3 = memberA.copy(id = 3L, name = "王五", source = "")
+
+        val sources = SummaryCalculator.calculateSourceBreakdown(listOf(m1, m2, m3))
+        assertEquals(3, sources.size)
+        assertEquals(1, sources.first { it.sourceName == "闲鱼" }.memberCount)
+        assertEquals(1, sources.first { it.sourceName == "小红书" }.memberCount)
+        assertEquals(1, sources.first { it.sourceName == "未填写" }.memberCount)
     }
 }

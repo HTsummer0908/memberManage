@@ -5,6 +5,7 @@ import com.membermanage.app.data.backup.BackupManager
 import com.membermanage.app.data.local.AppDatabase
 import com.membermanage.app.data.repository.AccountRepository
 import com.membermanage.app.data.repository.BillingRepository
+import com.membermanage.app.data.repository.CustomerSourceRepository
 import com.membermanage.app.data.repository.MemberRepository
 import com.membermanage.app.data.repository.TransactionRepository
 import com.membermanage.app.data.session.SessionPreferences
@@ -14,6 +15,7 @@ class AppContainer(application: Application) {
     val sessionPreferences: SessionPreferences = SessionPreferences(application)
     val accountRepository: AccountRepository = AccountRepository(database, sessionPreferences)
     val memberRepository: MemberRepository = MemberRepository(database)
+    val customerSourceRepository: CustomerSourceRepository = CustomerSourceRepository(database)
     val billingRepository: BillingRepository = BillingRepository(database)
     val transactionRepository: TransactionRepository = TransactionRepository(database)
     val backupManager: BackupManager = BackupManager(database)

@@ -21,11 +21,11 @@ import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -43,6 +43,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -51,6 +52,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.membermanage.app.data.local.entity.AccountEntity
 import com.membermanage.app.data.local.entity.BillingConfigWithRules
+import com.membermanage.app.data.local.entity.CustomerSourceEntity
+import com.membermanage.app.ui.components.LedgerCard
 import com.membermanage.app.ui.theme.ArrearsRed
 import com.membermanage.app.util.Formatters
 import kotlinx.coroutines.Dispatchers
@@ -63,7 +66,9 @@ import java.time.LocalDate
 fun SettingsScreen(
     account: AccountEntity?,
     billingConfigs: List<BillingConfigWithRules>,
+    customerSources: List<CustomerSourceEntity>,
     onNavigateToBillingConfigs: () -> Unit,
+    onNavigateToCustomerSources: () -> Unit,
     onUpdateDisplayName: (String) -> Unit,
     onChangePassword: (oldPwd: String, newPwd: String) -> Unit,
     onExportJson: suspend () -> Result<String>,
@@ -89,11 +94,11 @@ fun SettingsScreen(
                         runCatching {
                             context.contentResolver.openOutputStream(uri)?.use { out ->
                                 out.write(jsonContent.toByteArray(Charsets.UTF_8))
-                            } ?: throw IllegalStateException("无法写入目标文件")
+                            } ?: throw IllegalStateException("无法写入文件")
                         }
                     }
                     writeResult
-                        .onSuccess { onNotify("JSON 备份导出成功") }
+                        .onSuccess { onNotify("导出成功") }
                         .onFailure { onNotify("导出失败：${it.message}") }
                 }
                 .onFailure { onNotify("导出失败：${it.message}") }
@@ -109,12 +114,12 @@ fun SettingsScreen(
                 runCatching {
                     context.contentResolver.openInputStream(uri)?.use { input ->
                         input.bufferedReader(Charsets.UTF_8).readText()
-                    } ?: throw IllegalStateException("无法读取所选文件")
+                    } ?: throw IllegalStateException("无法读取文件")
                 }
             }
             readResult
                 .onSuccess { content -> pendingImportJson = content }
-                .onFailure { onNotify("读取文件失败：${it.message}") }
+                .onFailure { onNotify("读取失败：${it.message}") }
         }
     }
 
@@ -123,7 +128,7 @@ fun SettingsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("配置与账号", fontWeight = FontWeight.Bold) }
+                title = { Text("配置", fontWeight = FontWeight.Bold) }
             )
         }
     ) { padding ->
@@ -132,20 +137,19 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(padding),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                Card(modifier = Modifier.fillMaxWidth()) {
+                LedgerCard {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        Text("当前登录账号", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = account?.displayName ?: "-",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
+                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "登录名：${account?.username ?: "-"}（本账号数据独立隔离）",
+                            text = "账号 ${account?.username ?: "-"}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -154,39 +158,44 @@ fun SettingsScreen(
             }
 
             item {
-                Card(modifier = Modifier.fillMaxWidth()) {
+                LedgerCard {
                     Column {
                         SettingsActionRow(
                             icon = Icons.Default.Schedule,
-                            title = "计费方案与价格区间",
+                            title = "计费方案",
                             subtitle = if (defaultConfig != null) {
-                                "共 ${billingConfigs.size} 套方案 · 默认「${defaultConfig.config.name}」(${Formatters.formatBillingUnit(defaultConfig.config.billingUnitMinutes)})"
-                            } else {
-                                "配置不同时间段价格与计费粒度"
-                            },
+                                "${billingConfigs.size}套 · 默认「${defaultConfig.config.name}」"
+                            } else "",
                             onClick = onNavigateToBillingConfigs
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        SettingsActionRow(
+                            icon = Icons.Default.Label,
+                            title = "客户来源",
+                            subtitle = customerSources.joinToString(" · ") { it.name }.ifEmpty { "未配置" },
+                            onClick = onNavigateToCustomerSources
                         )
                     }
                 }
             }
 
             item {
-                Card(modifier = Modifier.fillMaxWidth()) {
+                LedgerCard {
                     Column {
                         SettingsActionRow(
                             icon = Icons.Default.Download,
-                            title = "导出当前账号 JSON 备份",
-                            subtitle = "导出成员、计费方案和全部流水到本地文件",
+                            title = "导出 JSON 备份",
+                            subtitle = "",
                             onClick = {
                                 val fileName = "member_backup_${account?.username ?: "account"}_${Formatters.formatDate(LocalDate.now())}.json"
                                 exportLauncher.launch(fileName)
                             }
                         )
-                        HorizontalDivider()
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         SettingsActionRow(
                             icon = Icons.Default.Upload,
-                            title = "导入 JSON 备份恢复",
-                            subtitle = "从备份文件恢复到当前登录账号",
+                            title = "导入 JSON 备份",
+                            subtitle = "",
                             onClick = {
                                 importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                             }
@@ -196,26 +205,26 @@ fun SettingsScreen(
             }
 
             item {
-                Card(modifier = Modifier.fillMaxWidth()) {
+                LedgerCard {
                     Column {
                         SettingsActionRow(
                             icon = Icons.Default.Edit,
-                            title = "修改账本名称",
+                            title = "账本名称",
                             subtitle = account?.displayName ?: "",
                             onClick = { showEditNameDialog = true }
                         )
-                        HorizontalDivider()
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         SettingsActionRow(
                             icon = Icons.Default.Lock,
-                            title = "修改登录密码",
-                            subtitle = "更改当前账号的本地登录密码",
+                            title = "修改密码",
+                            subtitle = "",
                             onClick = { showChangePwdDialog = true }
                         )
-                        HorizontalDivider()
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         SettingsActionRow(
                             icon = Icons.AutoMirrored.Filled.ExitToApp,
                             title = "切换 / 退出账号",
-                            subtitle = "返回登录页切换或创建其他独立账号",
+                            subtitle = "",
                             tint = ArrearsRed,
                             onClick = onLogout
                         )
@@ -274,7 +283,7 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = newPwd,
                         onValueChange = { newPwd = it },
-                        label = { Text("新密码（至少 4 位）") },
+                        label = { Text("新密码（至少4位）") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -289,7 +298,7 @@ fun SettingsScreen(
                         showChangePwdDialog = false
                     },
                     enabled = oldPwd.isNotEmpty() && newPwd.length >= 4
-                ) { Text("确认修改") }
+                ) { Text("确认") }
             },
             dismissButton = {
                 TextButton(onClick = { showChangePwdDialog = false }) { Text("取消") }
@@ -300,9 +309,9 @@ fun SettingsScreen(
     if (pendingImportJson != null) {
         AlertDialog(
             onDismissRequest = { pendingImportJson = null },
-            title = { Text("确认导入备份？") },
+            title = { Text("确认覆盖导入？") },
             text = {
-                Text("导入后将覆盖当前账号「${account?.displayName}」现有的成员、计费方案和流水记录，且不可撤销。建议导入前先导出当前数据备份。")
+                Text("将覆盖「${account?.displayName}」现有全部数据，不可撤销。")
             },
             confirmButton = {
                 TextButton(
@@ -312,7 +321,7 @@ fun SettingsScreen(
                         onImportJson(raw)
                     }
                 ) {
-                    Text("确认覆盖导入", color = ArrearsRed)
+                    Text("覆盖导入", color = ArrearsRed)
                 }
             },
             dismissButton = {
@@ -327,14 +336,14 @@ private fun SettingsActionRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
-    tint: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
     onClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(16.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(imageVector = icon, contentDescription = null, tint = tint)

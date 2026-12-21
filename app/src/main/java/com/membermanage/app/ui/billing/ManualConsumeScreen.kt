@@ -115,7 +115,7 @@ fun ManualConsumeScreen(
                         OutlinedTextField(
                             value = amountInput,
                             onValueChange = { amountInput = it },
-                            label = { Text("消费金额（元）") },
+                            label = { Text("消费金额 (元)") },
                             isError = isAmountInvalid,
                             supportingText = if (isAmountInvalid) {
                                 { Text("请输入有效正数金额（最多两位小数）") }
@@ -128,7 +128,7 @@ fun ManualConsumeScreen(
                         OutlinedTextField(
                             value = note,
                             onValueChange = { note = it },
-                            label = { Text("消费说明（如：饮料零食 / 一口价包场）") },
+                            label = { Text("消费说明") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
