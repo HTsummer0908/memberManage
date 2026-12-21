@@ -307,7 +307,7 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val raw = pendingImportJson!!
+                        val raw = pendingImportJson ?: return@TextButton
                         pendingImportJson = null
                         onImportJson(raw)
                     }

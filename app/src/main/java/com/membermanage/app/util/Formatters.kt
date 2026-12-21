@@ -29,12 +29,14 @@ object Formatters {
         return if (fen == 0L) yuan.toString() else "%d.%02d".format(Locale.US, yuan, fen)
     }
 
-    fun parseYuanToCents(input: String): Long? {
+    fun parseYuanToCents(input: String, allowNegative: Boolean = false): Long? {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return null
         val bd = trimmed.toBigDecimalOrNull() ?: return null
+        if (!allowNegative && bd < java.math.BigDecimal.ZERO) return null
+        if (bd.scale() > 2) return null
         return try {
-            bd.movePointRight(2).toLong()
+            bd.movePointRight(2).longValueExact()
         } catch (_: Exception) {
             null
         }

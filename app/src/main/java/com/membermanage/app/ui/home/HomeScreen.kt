@@ -74,9 +74,10 @@ fun HomeScreen(
     var showVoided by remember { mutableStateOf(false) }
     var showAddMemberDialog by remember { mutableStateOf(false) }
 
-    val todaySummary = remember(transactions) {
-        val zone = ZoneId.systemDefault()
-        val today = LocalDate.now(zone)
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now(zone)
+
+    val todaySummary = remember(transactions, today) {
         val startMillis = today.atStartOfDay(zone).toInstant().toEpochMilli()
         val endMillis = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1
         SummaryCalculator.calculateTimeRange(transactions, startMillis, endMillis)

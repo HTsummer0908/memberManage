@@ -38,82 +38,92 @@ class AccountRepository(
         if (password.length < 4) {
             return Result.failure(IllegalArgumentException("密码至少需要 4 位"))
         }
-        val existing = accountDao.getAccountByUsername(trimmedUser)
-        if (existing != null) {
-            return Result.failure(IllegalArgumentException("用户名「$trimmedUser」已存在"))
-        }
+        return runCatching {
+            val existing = accountDao.getAccountByUsername(trimmedUser)
+            if (existing != null) {
+                throw IllegalArgumentException("用户名「$trimmedUser」已存在")
+            }
 
-        val salt = generateSalt()
-        val hash = hashPassword(password, salt)
-        val now = System.currentTimeMillis()
+            val salt = generateSalt()
+            val hash = hashPassword(password, salt)
+            val now = System.currentTimeMillis()
 
-        val createdAccount = db.withTransaction {
-            val id = accountDao.insert(
+            val createdAccount = db.withTransaction {
+                val id = accountDao.insert(
+                    AccountEntity(
+                        username = trimmedUser,
+                        passwordHash = hash,
+                        salt = salt,
+                        displayName = trimmedDisplay,
+                        createdAt = now
+                    )
+                )
+                // Initialize a default billing scheme with 30-minute billing unit
+                val configId = billingDao.insertConfig(
+                    BillingConfigEntity(
+                        accountId = id,
+                        name = "日常默认方案",
+                        defaultHourlyPriceCents = 2000L,
+                        billingUnitMinutes = 30,
+                        isDefault = true,
+                        createdAt = now
+                    )
+                )
+                billingDao.insertRules(
+                    listOf(
+                        PriceRuleEntity(
+                            accountId = id,
+                            configId = configId,
+                            label = "日场",
+                            startMinuteOfDay = 9 * 60,
+                            endMinuteOfDay = 18 * 60,
+                            hourlyPriceCents = 2000L,
+                            sortOrder = 0
+                        ),
+                        PriceRuleEntity(
+                            accountId = id,
+                            configId = configId,
+                            label = "晚场",
+                            startMinuteOfDay = 18 * 60,
+                            endMinuteOfDay = 24 * 60,
+                            hourlyPriceCents = 3000L,
+                            sortOrder = 1
+                        )
+                    )
+                )
                 AccountEntity(
+                    id = id,
                     username = trimmedUser,
                     passwordHash = hash,
                     salt = salt,
                     displayName = trimmedDisplay,
                     createdAt = now
                 )
-            )
-            // Initialize a default billing scheme with 30-minute billing unit
-            val configId = billingDao.insertConfig(
-                BillingConfigEntity(
-                    accountId = id,
-                    name = "日常默认方案",
-                    defaultHourlyPriceCents = 2000L,
-                    billingUnitMinutes = 30,
-                    isDefault = true,
-                    createdAt = now
-                )
-            )
-            billingDao.insertRules(
-                listOf(
-                    PriceRuleEntity(
-                        accountId = id,
-                        configId = configId,
-                        label = "日场",
-                        startMinuteOfDay = 9 * 60,
-                        endMinuteOfDay = 18 * 60,
-                        hourlyPriceCents = 2000L,
-                        sortOrder = 0
-                    ),
-                    PriceRuleEntity(
-                        accountId = id,
-                        configId = configId,
-                        label = "晚场",
-                        startMinuteOfDay = 18 * 60,
-                        endMinuteOfDay = 24 * 60,
-                        hourlyPriceCents = 3000L,
-                        sortOrder = 1
-                    )
-                )
-            )
-            AccountEntity(
-                id = id,
-                username = trimmedUser,
-                passwordHash = hash,
-                salt = salt,
-                displayName = trimmedDisplay,
-                createdAt = now
-            )
-        }
+            }
 
-        sessionPreferences.setCurrentAccountId(createdAccount.id)
-        return Result.success(createdAccount)
+            sessionPreferences.setCurrentAccountId(createdAccount.id)
+            createdAccount
+        }
     }
 
     suspend fun login(username: String, password: String): Result<AccountEntity> {
         val trimmedUser = username.trim()
-        val account = accountDao.getAccountByUsername(trimmedUser)
-            ?: return Result.failure(IllegalArgumentException("账号不存在"))
-        val computedHash = hashPassword(password, account.salt)
-        if (computedHash != account.passwordHash) {
-            return Result.failure(IllegalArgumentException("密码错误"))
+        if (trimmedUser.isEmpty()) {
+            return Result.failure(IllegalArgumentException("请输入用户名"))
         }
-        sessionPreferences.setCurrentAccountId(account.id)
-        return Result.success(account)
+        if (password.isEmpty()) {
+            return Result.failure(IllegalArgumentException("请输入密码"))
+        }
+        return runCatching {
+            val account = accountDao.getAccountByUsername(trimmedUser)
+                ?: throw IllegalArgumentException("账号不存在")
+            val computedHash = hashPassword(password, account.salt)
+            if (computedHash != account.passwordHash) {
+                throw IllegalArgumentException("密码错误")
+            }
+            sessionPreferences.setCurrentAccountId(account.id)
+            account
+        }
     }
 
     suspend fun changePassword(
@@ -121,18 +131,22 @@ class AccountRepository(
         oldPassword: String,
         newPassword: String
     ): Result<Unit> {
+        if (oldPassword.isEmpty()) {
+            return Result.failure(IllegalArgumentException("请输入原密码"))
+        }
         if (newPassword.length < 4) {
             return Result.failure(IllegalArgumentException("新密码至少需要 4 位"))
         }
-        val account = accountDao.getAccountById(accountId)
-            ?: return Result.failure(IllegalArgumentException("账号不存在"))
-        if (hashPassword(oldPassword, account.salt) != account.passwordHash) {
-            return Result.failure(IllegalArgumentException("原密码错误"))
+        return runCatching {
+            val account = accountDao.getAccountById(accountId)
+                ?: throw IllegalArgumentException("账号不存在")
+            if (hashPassword(oldPassword, account.salt) != account.passwordHash) {
+                throw IllegalArgumentException("原密码错误")
+            }
+            val newSalt = generateSalt()
+            val newHash = hashPassword(newPassword, newSalt)
+            accountDao.update(account.copy(passwordHash = newHash, salt = newSalt))
         }
-        val newSalt = generateSalt()
-        val newHash = hashPassword(newPassword, newSalt)
-        accountDao.update(account.copy(passwordHash = newHash, salt = newSalt))
-        return Result.success(Unit)
     }
 
     suspend fun updateDisplayName(accountId: Long, newDisplayName: String): Result<Unit> {
@@ -140,14 +154,17 @@ class AccountRepository(
         if (trimmed.isEmpty()) {
             return Result.failure(IllegalArgumentException("账本名称不能为空"))
         }
-        val account = accountDao.getAccountById(accountId)
-            ?: return Result.failure(IllegalArgumentException("账号不存在"))
-        accountDao.update(account.copy(displayName = trimmed))
-        return Result.success(Unit)
+        return runCatching {
+            val account = accountDao.getAccountById(accountId)
+                ?: throw IllegalArgumentException("账号不存在")
+            accountDao.update(account.copy(displayName = trimmed))
+        }
     }
 
     suspend fun logout() {
-        sessionPreferences.setCurrentAccountId(null)
+        runCatching {
+            sessionPreferences.setCurrentAccountId(null)
+        }
     }
 
     private fun generateSalt(): String {

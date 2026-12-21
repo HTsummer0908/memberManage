@@ -96,6 +96,7 @@ fun MemberManageRoot(
     val members by workspaceViewModel.members.collectAsStateWithLifecycle()
     val billingConfigs by workspaceViewModel.billingConfigs.collectAsStateWithLifecycle()
     val transactions by workspaceViewModel.transactions.collectAsStateWithLifecycle()
+    val isSubmitting by workspaceViewModel.isSubmitting.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         workspaceViewModel.toastEvents.collect { msg ->
@@ -206,6 +207,7 @@ fun MemberManageRoot(
                         members = members,
                         billingConfigs = billingConfigs,
                         preselectedMemberId = argId,
+                        isSubmitting = isSubmitting,
                         onBack = { navController.popBackStack() },
                         onConfirm = { memberId, cfgName, startMs, endMs, res, finalCents, note ->
                             workspaceViewModel.recordPlayConsume(
@@ -231,6 +233,7 @@ fun MemberManageRoot(
                     RechargeScreen(
                         members = members,
                         preselectedMemberId = argId,
+                        isSubmitting = isSubmitting,
                         onBack = { navController.popBackStack() },
                         onConfirm = { memberId, amountCents, giftCents, note ->
                             workspaceViewModel.recharge(memberId, amountCents, giftCents, note) {
@@ -248,6 +251,7 @@ fun MemberManageRoot(
                     ManualConsumeScreen(
                         members = members,
                         preselectedMemberId = argId,
+                        isSubmitting = isSubmitting,
                         onBack = { navController.popBackStack() },
                         onConfirm = { memberId, amountCents, note ->
                             workspaceViewModel.recordManualConsume(memberId, amountCents, note) {

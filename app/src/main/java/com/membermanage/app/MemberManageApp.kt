@@ -13,7 +13,7 @@ class AppContainer(application: Application) {
     val database: AppDatabase = AppDatabase.create(application)
     val sessionPreferences: SessionPreferences = SessionPreferences(application)
     val accountRepository: AccountRepository = AccountRepository(database, sessionPreferences)
-    val memberRepository: MemberRepository = MemberRepository(database.memberDao())
+    val memberRepository: MemberRepository = MemberRepository(database)
     val billingRepository: BillingRepository = BillingRepository(database)
     val transactionRepository: TransactionRepository = TransactionRepository(database)
     val backupManager: BackupManager = BackupManager(database)

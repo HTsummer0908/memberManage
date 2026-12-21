@@ -44,6 +44,7 @@ import com.membermanage.app.util.Formatters
 fun ManualConsumeScreen(
     members: List<MemberEntity>,
     preselectedMemberId: Long?,
+    isSubmitting: Boolean = false,
     onBack: () -> Unit,
     onConfirm: (memberId: Long, amountCents: Long, note: String) -> Unit
 ) {
@@ -58,7 +59,9 @@ fun ManualConsumeScreen(
     var note by remember { mutableStateOf("") }
 
     val selectedMember = activeMembers.firstOrNull { it.id == selectedMemberId }
-    val amountCents = Formatters.parseYuanToCents(amountInput) ?: 0L
+    val parsedAmountCents = Formatters.parseYuanToCents(amountInput)
+    val amountCents = parsedAmountCents ?: 0L
+    val isAmountInvalid = amountInput.isNotBlank() && parsedAmountCents == null
 
     Scaffold(
         topBar = {
@@ -113,6 +116,10 @@ fun ManualConsumeScreen(
                             value = amountInput,
                             onValueChange = { amountInput = it },
                             label = { Text("消费金额（元）") },
+                            isError = isAmountInvalid,
+                            supportingText = if (isAmountInvalid) {
+                                { Text("请输入有效正数金额（最多两位小数）") }
+                            } else null,
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.fillMaxWidth()
@@ -143,14 +150,25 @@ fun ManualConsumeScreen(
             }
 
             item {
-                val canSubmit = selectedMember != null && amountCents > 0L
+                val canSubmit = !isSubmitting &&
+                    selectedMember != null &&
+                    parsedAmountCents != null &&
+                    parsedAmountCents > 0L
                 Button(
-                    onClick = { onConfirm(selectedMember!!.id, amountCents, note) },
+                    onClick = {
+                        val member = selectedMember ?: return@Button
+                        val amt = parsedAmountCents ?: return@Button
+                        onConfirm(member.id, amt, note)
+                    },
                     enabled = canSubmit,
                     modifier = Modifier.fillMaxWidth().height(50.dp)
                 ) {
                     Text(
-                        text = if (canSubmit) "确认扣款 ${Formatters.formatCents(amountCents)}" else "请输入消费金额",
+                        text = when {
+                            isSubmitting -> "正在保存..."
+                            canSubmit -> "确认扣款 ${Formatters.formatCents(amountCents)}"
+                            else -> "请输入有效消费金额"
+                        },
                         fontWeight = FontWeight.Bold
                     )
                 }

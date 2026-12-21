@@ -63,6 +63,7 @@ fun PlayConsumeScreen(
     members: List<MemberEntity>,
     billingConfigs: List<BillingConfigWithRules>,
     preselectedMemberId: Long?,
+    isSubmitting: Boolean = false,
     onBack: () -> Unit,
     onConfirm: (
         memberId: Long,
@@ -121,7 +122,9 @@ fun PlayConsumeScreen(
     }
 
     val selectedMember = activeMembers.firstOrNull { it.id == selectedMemberId }
-    val finalAmountCents = Formatters.parseYuanToCents(finalAmountInput) ?: billingResult.totalCents
+    val parsedFinalAmountCents = Formatters.parseYuanToCents(finalAmountInput)
+    val isAmountError = finalAmountInput.isNotBlank() && parsedFinalAmountCents == null
+    val finalAmountCents = parsedFinalAmountCents ?: 0L
     val dateTimeFormatter = remember { DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm") }
 
     Scaffold(
@@ -421,6 +424,10 @@ fun PlayConsumeScreen(
                                     userEditedAmount = true
                                 },
                                 label = { Text("实扣金额（元，默认按系统计算，可微调抹零）") },
+                                isError = isAmountError || finalAmountInput.isBlank(),
+                                supportingText = if (isAmountError || finalAmountInput.isBlank()) {
+                                    { Text("请输入有效非负金额（最多两位小数）") }
+                                } else null,
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 modifier = Modifier.fillMaxWidth()
@@ -474,23 +481,28 @@ fun PlayConsumeScreen(
             }
 
             item {
-                val canSubmit = selectedMember != null &&
+                val canSubmit = !isSubmitting &&
+                    selectedMember != null &&
                     selectedConfig != null &&
                     billingResult.actualMinutes > 0 &&
-                    finalAmountCents >= 0L
+                    parsedFinalAmountCents != null &&
+                    parsedFinalAmountCents >= 0L
 
                 Button(
                     onClick = {
+                        val member = selectedMember ?: return@Button
+                        val config = selectedConfig ?: return@Button
+                        val amount = parsedFinalAmountCents ?: return@Button
                         val zone = ZoneId.systemDefault()
                         val startMillis = startTime.atZone(zone).toInstant().toEpochMilli()
                         val endMillis = endTime.atZone(zone).toInstant().toEpochMilli()
                         onConfirm(
-                            selectedMember!!.id,
-                            selectedConfig!!.config.name,
+                            member.id,
+                            config.config.name,
                             startMillis,
                             endMillis,
                             billingResult,
-                            finalAmountCents,
+                            amount,
                             note
                         )
                     },
@@ -498,7 +510,11 @@ fun PlayConsumeScreen(
                     modifier = Modifier.fillMaxWidth().height(50.dp)
                 ) {
                     Text(
-                        text = if (canSubmit) "确认扣款 ${Formatters.formatCents(finalAmountCents)}" else "请完善计费信息",
+                        text = when {
+                            isSubmitting -> "正在保存..."
+                            canSubmit -> "确认扣款 ${Formatters.formatCents(finalAmountCents)}"
+                            else -> "请完善计费信息"
+                        },
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -511,10 +527,10 @@ fun PlayConsumeScreen(
             initialDateTime = startTime,
             onDismiss = { pickStart = false },
             onConfirm = { picked ->
+                val previousDurationMinutes = ChronoUnit.MINUTES.between(startTime, endTime)
+                    .takeIf { it in 1L..(30L * 24L * 60L) } ?: 60L
                 startTime = picked
-                if (!endTime.isAfter(startTime)) {
-                    endTime = startTime.plusHours(1)
-                }
+                endTime = picked.plusMinutes(previousDurationMinutes)
                 userEditedAmount = false
                 pickStart = false
             }

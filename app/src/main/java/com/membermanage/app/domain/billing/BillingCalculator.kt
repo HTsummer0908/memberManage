@@ -56,10 +56,12 @@ object BillingCalculator {
     ): BillingResult {
         val start = rawStart.truncatedTo(ChronoUnit.MINUTES)
         val end = rawEnd.truncatedTo(ChronoUnit.MINUTES)
-        val actualMinutes = ChronoUnit.MINUTES.between(start, end).toInt()
-        if (actualMinutes <= 0) {
+        val rawMinutes = ChronoUnit.MINUTES.between(start, end)
+        if (rawMinutes <= 0L) {
             return BillingResult(0, 0, 0L, emptyList())
         }
+        val maxSupportedMinutes = 366L * 24L * 60L
+        val actualMinutes = rawMinutes.coerceAtMost(maxSupportedMinutes).toInt()
 
         val unit = config.billingUnitMinutes.coerceAtLeast(1)
         val billedMinutes = if (unit == 1) {

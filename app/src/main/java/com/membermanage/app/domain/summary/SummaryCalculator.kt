@@ -1,6 +1,7 @@
 package com.membermanage.app.domain.summary
 
 import com.membermanage.app.data.local.entity.MemberEntity
+import com.membermanage.app.data.local.entity.TransactionEntity
 import com.membermanage.app.data.local.entity.TransactionType
 import com.membermanage.app.data.local.entity.TransactionWithMember
 
@@ -65,6 +66,14 @@ object SummaryCalculator {
         )
     }
 
+    fun effectiveTimeMillis(tx: TransactionEntity): Long {
+        return if (tx.type == TransactionType.PLAY_CONSUME) {
+            tx.startTimeMillis ?: tx.createdAt
+        } else {
+            tx.createdAt
+        }
+    }
+
     fun calculateTimeRange(
         transactions: List<TransactionWithMember>,
         startMillis: Long?,
@@ -72,9 +81,10 @@ object SummaryCalculator {
     ): TimeRangeSummary {
         val filtered = transactions.filter { item ->
             val tx = item.transaction
+            val bizTime = effectiveTimeMillis(tx)
             !tx.isVoided &&
-                (startMillis == null || tx.createdAt >= startMillis) &&
-                (endMillis == null || tx.createdAt <= endMillis)
+                (startMillis == null || bizTime >= startMillis) &&
+                (endMillis == null || bizTime <= endMillis)
         }
 
         var rechargeCents = 0L
@@ -158,10 +168,11 @@ object SummaryCalculator {
     ): SingleUserSummary {
         val filtered = transactions.filter { item ->
             val tx = item.transaction
+            val bizTime = effectiveTimeMillis(tx)
             !tx.isVoided &&
                 tx.memberId == member.id &&
-                (startMillis == null || tx.createdAt >= startMillis) &&
-                (endMillis == null || tx.createdAt <= endMillis)
+                (startMillis == null || bizTime >= startMillis) &&
+                (endMillis == null || bizTime <= endMillis)
         }
 
         var rechargeCents = 0L

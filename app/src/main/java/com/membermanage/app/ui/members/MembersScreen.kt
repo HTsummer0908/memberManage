@@ -271,6 +271,8 @@ fun AddMemberDialog(
     var phone by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var initialInput by remember { mutableStateOf("") }
+    val parsedInitialCents = if (initialInput.isBlank()) 0L else Formatters.parseYuanToCents(initialInput)
+    val isInitialInvalid = initialInput.isNotBlank() && parsedInitialCents == null
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -296,6 +298,10 @@ fun AddMemberDialog(
                     value = initialInput,
                     onValueChange = { initialInput = it },
                     label = { Text("初始余额（元，选填默认 0）") },
+                    isError = isInitialInvalid,
+                    supportingText = if (isInitialInvalid) {
+                        { Text("请输入有效非负金额（最多两位小数）") }
+                    } else null,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth()
@@ -312,10 +318,10 @@ fun AddMemberDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    val initCents = Formatters.parseYuanToCents(initialInput) ?: 0L
+                    val initCents = parsedInitialCents ?: return@TextButton
                     onConfirm(name, phone, note, initCents)
                 },
-                enabled = name.isNotBlank()
+                enabled = name.isNotBlank() && parsedInitialCents != null
             ) {
                 Text("保存")
             }

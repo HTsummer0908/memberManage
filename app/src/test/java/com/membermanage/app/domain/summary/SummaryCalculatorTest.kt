@@ -122,4 +122,38 @@ class SummaryCalculatorTest {
         assertEquals(3000L, summary.avgConsumeCents)
         assertEquals(90, summary.avgPlayMinutes)
     }
+
+    @Test
+    fun `play consume uses startTimeMillis instead of createdAt for range filtering`() {
+        val txs = listOf(
+            TransactionWithMember(
+                transaction = TransactionEntity(
+                    id = 10L,
+                    accountId = 1L,
+                    memberId = 1L,
+                    type = TransactionType.PLAY_CONSUME,
+                    amountCents = 2000L,
+                    balanceAfterCents = 3000L,
+                    startTimeMillis = 1000L,
+                    endTimeMillis = 4600_000L,
+                    durationMinutes = 60,
+                    billedMinutes = 60,
+                    createdAt = 50_000L
+                ),
+                memberName = "张三"
+            )
+        )
+
+        val todayOnly = SummaryCalculator.calculateTimeRange(txs, 40_000L, 60_000L)
+        assertEquals(0L, todayOnly.totalConsumeCents)
+        assertEquals(0, todayOnly.totalPlayMinutes)
+
+        val historicalRange = SummaryCalculator.calculateTimeRange(txs, 500L, 2000L)
+        assertEquals(2000L, historicalRange.totalConsumeCents)
+        assertEquals(60, historicalRange.totalPlayMinutes)
+
+        val singleToday = SummaryCalculator.calculateSingleUser(memberA, txs, 40_000L, 60_000L)
+        assertEquals(0L, singleToday.periodConsumeCents)
+        assertEquals(0, singleToday.periodPlayMinutes)
+    }
 }

@@ -46,6 +46,7 @@ import com.membermanage.app.util.Formatters
 fun RechargeScreen(
     members: List<MemberEntity>,
     preselectedMemberId: Long?,
+    isSubmitting: Boolean = false,
     onBack: () -> Unit,
     onConfirm: (memberId: Long, amountCents: Long, giftCents: Long, note: String) -> Unit
 ) {
@@ -62,8 +63,12 @@ fun RechargeScreen(
     var note by remember { mutableStateOf("") }
 
     val selectedMember = activeMembers.firstOrNull { it.id == selectedMemberId }
-    val amountCents = Formatters.parseYuanToCents(amountInput) ?: 0L
-    val giftCents = Formatters.parseYuanToCents(giftInput) ?: 0L
+    val parsedAmountCents = Formatters.parseYuanToCents(amountInput)
+    val parsedGiftCents = if (giftInput.isBlank()) 0L else Formatters.parseYuanToCents(giftInput)
+    val amountCents = parsedAmountCents ?: 0L
+    val giftCents = parsedGiftCents ?: 0L
+    val isAmountInvalid = amountInput.isNotBlank() && parsedAmountCents == null
+    val isGiftInvalid = giftInput.isNotBlank() && parsedGiftCents == null
 
     Scaffold(
         topBar = {
@@ -152,6 +157,10 @@ fun RechargeScreen(
                             value = amountInput,
                             onValueChange = { amountInput = it },
                             label = { Text("实充金额（元）") },
+                            isError = isAmountInvalid,
+                            supportingText = if (isAmountInvalid) {
+                                { Text("请输入有效正数金额（最多两位小数）") }
+                            } else null,
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.fillMaxWidth()
@@ -161,6 +170,10 @@ fun RechargeScreen(
                             value = giftInput,
                             onValueChange = { giftInput = it },
                             label = { Text("赠送金额（元，选填）") },
+                            isError = isGiftInvalid,
+                            supportingText = if (isGiftInvalid) {
+                                { Text("请输入有效非负金额（最多两位小数）") }
+                            } else null,
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.fillMaxWidth()
@@ -208,16 +221,28 @@ fun RechargeScreen(
             }
 
             item {
-                val canSubmit = selectedMember != null && amountCents > 0L && giftCents >= 0L
+                val canSubmit = !isSubmitting &&
+                    selectedMember != null &&
+                    parsedAmountCents != null &&
+                    parsedAmountCents > 0L &&
+                    parsedGiftCents != null &&
+                    parsedGiftCents >= 0L
                 Button(
                     onClick = {
-                        onConfirm(selectedMember!!.id, amountCents, giftCents, note)
+                        val member = selectedMember ?: return@Button
+                        val amt = parsedAmountCents ?: return@Button
+                        val gift = parsedGiftCents ?: return@Button
+                        onConfirm(member.id, amt, gift, note)
                     },
                     enabled = canSubmit,
                     modifier = Modifier.fillMaxWidth().height(50.dp)
                 ) {
                     Text(
-                        text = if (canSubmit) "确认充值 ${Formatters.formatCents(amountCents)}" else "请输入充值金额",
+                        text = when {
+                            isSubmitting -> "正在保存..."
+                            canSubmit -> "确认充值 ${Formatters.formatCents(amountCents)}"
+                            else -> "请输入有效充值金额"
+                        },
                         fontWeight = FontWeight.Bold
                     )
                 }

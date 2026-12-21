@@ -59,7 +59,8 @@ class BillingRepository(private val db: AppDatabase) {
             return Result.failure(IllegalArgumentException(validationError))
         }
 
-        val savedId = db.withTransaction {
+        return runCatching {
+            val savedId = db.withTransaction {
             val existingList = billingDao.getConfigsWithRulesOnce(accountId)
             val shouldBeDefault = isDefault || existingList.isEmpty()
             if (shouldBeDefault) {
@@ -113,31 +114,34 @@ class BillingRepository(private val db: AppDatabase) {
             if (refreshed.isNotEmpty() && refreshed.none { it.config.isDefault }) {
                 billingDao.markDefault(accountId, refreshed.first().config.id)
             }
-            finalId
+                finalId
+            }
+            savedId
         }
-        return Result.success(savedId)
     }
 
     suspend fun setDefaultConfig(accountId: Long, configId: Long): Result<Unit> {
-        db.withTransaction {
-            billingDao.clearDefaultForAccount(accountId)
-            billingDao.markDefault(accountId, configId)
+        return runCatching {
+            db.withTransaction {
+                billingDao.clearDefaultForAccount(accountId)
+                billingDao.markDefault(accountId, configId)
+            }
         }
-        return Result.success(Unit)
     }
 
     suspend fun deleteConfig(accountId: Long, configId: Long): Result<Unit> {
-        val list = billingDao.getConfigsWithRulesOnce(accountId)
-        if (list.size <= 1) {
-            return Result.failure(IllegalArgumentException("至少需要保留一套计费方案"))
-        }
-        db.withTransaction {
-            billingDao.deleteConfig(accountId, configId)
-            val remaining = billingDao.getConfigsWithRulesOnce(accountId)
-            if (remaining.isNotEmpty() && remaining.none { it.config.isDefault }) {
-                billingDao.markDefault(accountId, remaining.first().config.id)
+        return runCatching {
+            val list = billingDao.getConfigsWithRulesOnce(accountId)
+            if (list.size <= 1) {
+                throw IllegalArgumentException("至少需要保留一套计费方案")
+            }
+            db.withTransaction {
+                billingDao.deleteConfig(accountId, configId)
+                val remaining = billingDao.getConfigsWithRulesOnce(accountId)
+                if (remaining.isNotEmpty() && remaining.none { it.config.isDefault }) {
+                    billingDao.markDefault(accountId, remaining.first().config.id)
+                }
             }
         }
-        return Result.success(Unit)
     }
 }

@@ -283,10 +283,15 @@ fun BillingConfigEditScreen(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        val parsedDefaultPrice = Formatters.parseYuanToCents(defaultPriceInput)
                         OutlinedTextField(
                             value = defaultPriceInput,
                             onValueChange = { defaultPriceInput = it },
                             label = { Text("兜底单价（元/小时，未覆盖时段使用）") },
+                            isError = defaultPriceInput.isNotBlank() && parsedDefaultPrice == null,
+                            supportingText = if (defaultPriceInput.isNotBlank() && parsedDefaultPrice == null) {
+                                { Text("请输入有效非负价格（最多两位小数）") }
+                            } else null,
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.fillMaxWidth()
@@ -400,10 +405,11 @@ fun BillingConfigEditScreen(
                 val canSave = name.isNotBlank() && defaultPriceCents != null && defaultPriceCents >= 0L && validationError == null
                 Button(
                     onClick = {
+                        val defaultCents = defaultPriceCents ?: return@Button
                         onSave(
                             existingConfig?.config?.id,
                             name,
-                            defaultPriceCents!!,
+                            defaultCents,
                             billingUnitMinutes,
                             isDefault,
                             rules.toList()
@@ -487,6 +493,10 @@ private fun PriceRuleDialog(
                     value = priceInput,
                     onValueChange = { priceInput = it },
                     label = { Text("每小时价格（元/小时）") },
+                    isError = priceInput.isNotBlank() && priceCents == null,
+                    supportingText = if (priceInput.isNotBlank() && priceCents == null) {
+                        { Text("请输入有效非负价格（最多两位小数）") }
+                    } else null,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth()
@@ -516,8 +526,9 @@ private fun PriceRuleDialog(
     )
 
     if (pickStartTime) {
+        val safeStart = startMinute.coerceIn(0, 1439)
         SimpleTimePickerDialog(
-            initialTime = LocalTime.of((startMinute / 60).coerceAtMost(23), startMinute % 60),
+            initialTime = LocalTime.of(safeStart / 60, safeStart % 60),
             onDismiss = { pickStartTime = false },
             onConfirm = { t ->
                 startMinute = t.hour * 60 + t.minute
@@ -527,8 +538,9 @@ private fun PriceRuleDialog(
     }
 
     if (pickEndTime) {
+        val normalizedEnd = (endMinute % 1440).coerceIn(0, 1439)
         SimpleTimePickerDialog(
-            initialTime = LocalTime.of((endMinute / 60).coerceAtMost(23), endMinute % 60),
+            initialTime = LocalTime.of(normalizedEnd / 60, normalizedEnd % 60),
             onDismiss = { pickEndTime = false },
             onConfirm = { t ->
                 val m = t.hour * 60 + t.minute

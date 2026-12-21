@@ -83,6 +83,9 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val toastEvents = _toastEvents.asSharedFlow()
 
+    private val _isSubmitting = MutableStateFlow(false)
+    val isSubmitting: StateFlow<Boolean> = _isSubmitting
+
     private fun requireAccountId(): Long? {
         val id = currentAccountId.value
         if (id == null) {
@@ -138,13 +141,19 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         onSuccess: () -> Unit = {}
     ) {
         val accountId = requireAccountId() ?: return
+        if (_isSubmitting.value) return
         viewModelScope.launch {
-            container.transactionRepository.recharge(accountId, memberId, amountCents, giftCents, note)
-                .onSuccess {
-                    _toastEvents.emit("充值成功")
-                    onSuccess()
-                }
-                .onFailure { _toastEvents.emit(it.message ?: "充值失败") }
+            _isSubmitting.value = true
+            try {
+                container.transactionRepository.recharge(accountId, memberId, amountCents, giftCents, note)
+                    .onSuccess {
+                        _toastEvents.emit("充值成功")
+                        onSuccess()
+                    }
+                    .onFailure { _toastEvents.emit(it.message ?: "充值失败") }
+            } finally {
+                _isSubmitting.value = false
+            }
         }
     }
 
@@ -159,22 +168,28 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         onSuccess: () -> Unit = {}
     ) {
         val accountId = requireAccountId() ?: return
+        if (_isSubmitting.value) return
         viewModelScope.launch {
-            container.transactionRepository.recordPlayConsume(
-                accountId = accountId,
-                memberId = memberId,
-                configName = configName,
-                startTimeMillis = startTimeMillis,
-                endTimeMillis = endTimeMillis,
-                billingResult = billingResult,
-                finalAmountCents = finalAmountCents,
-                note = note
-            )
-                .onSuccess {
-                    _toastEvents.emit("游玩计费已记账")
-                    onSuccess()
-                }
-                .onFailure { _toastEvents.emit(it.message ?: "记账失败") }
+            _isSubmitting.value = true
+            try {
+                container.transactionRepository.recordPlayConsume(
+                    accountId = accountId,
+                    memberId = memberId,
+                    configName = configName,
+                    startTimeMillis = startTimeMillis,
+                    endTimeMillis = endTimeMillis,
+                    billingResult = billingResult,
+                    finalAmountCents = finalAmountCents,
+                    note = note
+                )
+                    .onSuccess {
+                        _toastEvents.emit("游玩计费已记账")
+                        onSuccess()
+                    }
+                    .onFailure { _toastEvents.emit(it.message ?: "记账失败") }
+            } finally {
+                _isSubmitting.value = false
+            }
         }
     }
 
@@ -185,13 +200,19 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         onSuccess: () -> Unit = {}
     ) {
         val accountId = requireAccountId() ?: return
+        if (_isSubmitting.value) return
         viewModelScope.launch {
-            container.transactionRepository.recordManualConsume(accountId, memberId, amountCents, note)
-                .onSuccess {
-                    _toastEvents.emit("消费已记账")
-                    onSuccess()
-                }
-                .onFailure { _toastEvents.emit(it.message ?: "记账失败") }
+            _isSubmitting.value = true
+            try {
+                container.transactionRepository.recordManualConsume(accountId, memberId, amountCents, note)
+                    .onSuccess {
+                        _toastEvents.emit("消费已记账")
+                        onSuccess()
+                    }
+                    .onFailure { _toastEvents.emit(it.message ?: "记账失败") }
+            } finally {
+                _isSubmitting.value = false
+            }
         }
     }
 

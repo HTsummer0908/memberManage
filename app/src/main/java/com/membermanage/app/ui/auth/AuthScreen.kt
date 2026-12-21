@@ -29,6 +29,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,10 +54,23 @@ fun AuthScreen(
     onRegister: (username: String, password: String, displayName: String) -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(if (existingAccounts.isEmpty()) 1 else 0) }
-    var username by remember { mutableStateOf(existingAccounts.firstOrNull()?.username.orEmpty()) }
+    var loginUsername by remember { mutableStateOf(existingAccounts.firstOrNull()?.username.orEmpty()) }
+    var registerUsername by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
+    var userInteracted by remember { mutableStateOf(false) }
+
+    LaunchedEffect(existingAccounts) {
+        if (!userInteracted && existingAccounts.isNotEmpty()) {
+            selectedTab = 0
+            if (loginUsername.isBlank()) {
+                loginUsername = existingAccounts.first().username
+            }
+        }
+    }
+
+    val activeUsername = if (selectedTab == 0) loginUsername else registerUsername
 
     Scaffold { padding ->
         Column(
@@ -97,6 +111,7 @@ fun AuthScreen(
                         Tab(
                             selected = selectedTab == 0,
                             onClick = {
+                                userInteracted = true
                                 selectedTab = 0
                                 onClearError()
                             },
@@ -105,6 +120,7 @@ fun AuthScreen(
                         Tab(
                             selected = selectedTab == 1,
                             onClick = {
+                                userInteracted = true
                                 selectedTab = 1
                                 onClearError()
                             },
@@ -127,9 +143,10 @@ fun AuthScreen(
                         ) {
                             existingAccounts.forEach { acc ->
                                 FilterChip(
-                                    selected = username == acc.username,
+                                    selected = loginUsername == acc.username,
                                     onClick = {
-                                        username = acc.username
+                                        userInteracted = true
+                                        loginUsername = acc.username
                                         onClearError()
                                     },
                                     label = { Text("${acc.displayName} (${acc.username})") }
@@ -140,9 +157,10 @@ fun AuthScreen(
                     }
 
                     OutlinedTextField(
-                        value = username,
+                        value = activeUsername,
                         onValueChange = {
-                            username = it
+                            userInteracted = true
+                            if (selectedTab == 0) loginUsername = it else registerUsername = it
                             onClearError()
                         },
                         label = { Text("用户名（用于登录区分）") },
@@ -198,9 +216,9 @@ fun AuthScreen(
                     Button(
                         onClick = {
                             if (selectedTab == 0) {
-                                onLogin(username, password)
+                                onLogin(loginUsername, password)
                             } else {
-                                onRegister(username, password, displayName)
+                                onRegister(registerUsername, password, displayName)
                             }
                         },
                         modifier = Modifier.fillMaxWidth().height(48.dp)

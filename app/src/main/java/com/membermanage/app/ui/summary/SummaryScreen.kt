@@ -311,7 +311,7 @@ fun SummaryScreen(
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Row(Modifier.fillMaxWidth()) {
                                     MetricItem(
-                                        label = "区间净变动",
+                                        label = "实充净变动",
                                         value = Formatters.formatCents(timeSummary.netChangeCents),
                                         valueColor = if (timeSummary.netChangeCents >= 0) IncomeGreen else ArrearsRed,
                                         modifier = Modifier.weight(1f)

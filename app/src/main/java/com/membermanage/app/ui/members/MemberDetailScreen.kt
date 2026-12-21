@@ -98,6 +98,7 @@ fun MemberDetailScreen(
     var pickingStart by remember { mutableStateOf(false) }
     var pickingEnd by remember { mutableStateOf(false) }
     var showEditDialog by remember { mutableStateOf(false) }
+    var showVoided by remember { mutableStateOf(false) }
 
     val (startMillis, endMillis) = remember(periodFilter, customStart, customEnd) {
         val zone = ZoneId.systemDefault()
@@ -127,12 +128,14 @@ fun MemberDetailScreen(
         SummaryCalculator.calculateSingleUser(member, allTransactions, startMillis, endMillis)
     }
 
-    val memberTransactions = remember(member.id, allTransactions, startMillis, endMillis) {
+    val memberTransactions = remember(member.id, allTransactions, startMillis, endMillis, showVoided) {
         allTransactions.filter { item ->
             val tx = item.transaction
+            val bizTime = SummaryCalculator.effectiveTimeMillis(tx)
             tx.memberId == member.id &&
-                (startMillis == null || tx.createdAt >= startMillis) &&
-                (endMillis == null || tx.createdAt <= endMillis)
+                (showVoided || !tx.isVoided) &&
+                (startMillis == null || bizTime >= startMillis) &&
+                (endMillis == null || bizTime <= endMillis)
         }
     }
 
@@ -312,11 +315,22 @@ fun MemberDetailScreen(
             }
 
             item {
-                Text(
-                    text = "个人流水明细 (${memberTransactions.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "个人流水明细 (${memberTransactions.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    FilterChip(
+                        selected = showVoided,
+                        onClick = { showVoided = !showVoided },
+                        label = { Text("含已撤销") }
+                    )
+                }
             }
 
             if (memberTransactions.isEmpty()) {
