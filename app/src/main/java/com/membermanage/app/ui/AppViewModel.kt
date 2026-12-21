@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -99,11 +100,10 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
 
     init {
         viewModelScope.launch {
-            container.sessionPreferences.pendingTutorialCleanup.collect { pending ->
-                if (pending != null && _tutorialStep.value == null) {
-                    container.memberRepository.deleteMember(pending.first, pending.second)
-                    container.sessionPreferences.setPendingTutorialMember(null, null)
-                }
+            val pending = container.sessionPreferences.pendingTutorialCleanup.firstOrNull()
+            if (pending != null && _tutorialStep.value == null) {
+                container.memberRepository.deleteMember(pending.first, pending.second)
+                container.sessionPreferences.setPendingTutorialMember(null, null)
             }
         }
     }
@@ -401,8 +401,8 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
             )
             res.onSuccess { memberId ->
                 _tutorialMemberId.value = memberId
-                container.sessionPreferences.setPendingTutorialMember(accountId, memberId)
                 _tutorialStep.value = 0
+                container.sessionPreferences.setPendingTutorialMember(accountId, memberId)
             }.onFailure {
                 _toastEvents.emit("启动教程失败")
             }
