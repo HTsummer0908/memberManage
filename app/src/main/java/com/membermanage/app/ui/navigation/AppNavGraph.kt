@@ -169,7 +169,15 @@ fun MemberManageRoot(
             errorMessage = authMessage,
             onClearError = { authViewModel.clearMessage() },
             onLogin = { u, p -> authViewModel.login(u, p) },
-            onRegister = { u, p, d -> authViewModel.register(u, p, d) }
+            onRegister = { u, p, d, hint -> authViewModel.register(u, p, d, hint) },
+            onInspectBackup = { rawJson -> authViewModel.inspectBackupSummary(rawJson) },
+            onImportAsNewAccount = { rawJson, u, p, d, hint, onOk, onErr ->
+                authViewModel.importBackupAsNewAccount(rawJson, u, p, d, hint, onOk, onErr)
+            },
+            onImportIntoExistingAccount = { accId, pwd, rawJson, onOk, onErr ->
+                authViewModel.importBackupIntoExistingAccount(accId, pwd, rawJson, onOk, onErr)
+            },
+            onImportSuccessNotice = { msg -> workspaceViewModel.postEntryNotice(msg) }
         )
         return
     }
@@ -251,15 +259,23 @@ fun MemberManageRoot(
     var showAddMemberDialog by remember { mutableStateOf(false) }
     var checkedTutorialAccountId by remember { mutableStateOf<Long?>(null) }
 
-    // Auto-start interactive tutorial for newly created / empty accounts on first entry
-    LaunchedEffect(currentAccountId, account, completedTutorialIds, members.size, transactions.size) {
+    // Auto-start interactive tutorial for newly created / empty accounts on first entry (reading real DB/prefs without stateIn race)
+    LaunchedEffect(currentAccountId, account) {
         val accId = currentAccountId ?: return@LaunchedEffect
         if (account != null && checkedTutorialAccountId != accId) {
             checkedTutorialAccountId = accId
-            if (accId !in completedTutorialIds && members.isEmpty() && transactions.isEmpty()) {
+            workspaceViewModel.maybeAutoStartTutorial(accId) {
                 activeTab = MainTab.SUMMARY
-                workspaceViewModel.startTutorial()
             }
+        }
+    }
+
+    val pendingEntryNotice by workspaceViewModel.pendingEntryNotice.collectAsStateWithLifecycle()
+
+    LaunchedEffect(currentAccountId, pendingEntryNotice) {
+        val msg = workspaceViewModel.consumeEntryNotice()
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
         }
     }
 
@@ -400,8 +416,11 @@ fun MemberManageRoot(
                                         onUpdateDisplayName = { newName ->
                                             workspaceViewModel.updateDisplayName(newName)
                                         },
-                                        onChangePassword = { oldPwd, newPwd ->
-                                            workspaceViewModel.changePassword(oldPwd, newPwd)
+                                        onUpdatePasswordAndHint = { oldPwd, newPwd, hint ->
+                                            workspaceViewModel.updatePasswordAndHint(oldPwd, newPwd, hint)
+                                        },
+                                        onUpdatePasswordHint = { hint ->
+                                            workspaceViewModel.updatePasswordHint(hint)
                                         },
                                         onExportJson = { workspaceViewModel.exportBackupJson() },
                                         onInspectBackup = { rawJson -> workspaceViewModel.inspectBackupSummary(rawJson) },

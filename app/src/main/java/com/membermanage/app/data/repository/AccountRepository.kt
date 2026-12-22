@@ -7,12 +7,56 @@ import com.membermanage.app.data.local.entity.BillingConfigEntity
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
 import com.membermanage.app.data.local.entity.GameTagEntity
 import com.membermanage.app.data.local.entity.PriceRuleEntity
+import com.membermanage.app.data.local.entity.hasPassword
 import com.membermanage.app.data.session.SessionPreferences
 import kotlinx.coroutines.flow.Flow
 import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
+
+object PasswordCodec {
+    fun createCredentials(password: String): Pair<String, String> {
+        if (password.isEmpty()) return "" to ""
+        val salt = generateSalt()
+        return hashPassword(password, salt) to salt
+    }
+
+    fun verify(password: String, passwordHash: String, salt: String): Boolean {
+        if (passwordHash.isEmpty()) return true
+        if (password.isEmpty() || salt.isEmpty()) return false
+        return hashPassword(password, salt) == passwordHash
+    }
+
+    fun resolveHint(password: String, hint: String): String {
+        return if (password.isEmpty()) "" else hint.trim()
+    }
+
+    private fun generateSalt(): String {
+        val bytes = ByteArray(16)
+        SecureRandom().nextBytes(bytes)
+        return Base64.getEncoder().encodeToString(bytes)
+    }
+
+    private fun hashPassword(password: String, saltBase64: String): String {
+        val salt = Base64.getDecoder().decode(saltBase64)
+        val spec = PBEKeySpec(password.toCharArray(), salt, 10000, 256)
+        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val hash = factory.generateSecret(spec).encoded
+        return Base64.getEncoder().encodeToString(hash)
+    }
+}
+
+fun suggestUniqueUsername(base: String, existingUsernames: Collection<String>): String {
+    val cleanBase = base.trim().takeIf { it.length >= 2 } ?: "imported_ledger"
+    val taken = existingUsernames.toHashSet()
+    if (cleanBase !in taken) return cleanBase
+    var suffix = 2
+    while ("${cleanBase}_$suffix" in taken) {
+        suffix++
+    }
+    return "${cleanBase}_$suffix"
+}
 
 class AccountRepository(
     private val db: AppDatabase,
@@ -32,15 +76,13 @@ class AccountRepository(
     suspend fun register(
         username: String,
         password: String,
-        displayName: String
+        displayName: String,
+        passwordHint: String = ""
     ): Result<AccountEntity> {
         val trimmedUser = username.trim()
         val trimmedDisplay = displayName.trim().ifEmpty { trimmedUser }
         if (trimmedUser.length < 2) {
             return Result.failure(IllegalArgumentException("用户名至少需要 2 个字符"))
-        }
-        if (password.length < 4) {
-            return Result.failure(IllegalArgumentException("密码至少需要 4 位"))
         }
         return runCatching {
             val existing = accountDao.getAccountByUsername(trimmedUser)
@@ -48,8 +90,8 @@ class AccountRepository(
                 throw IllegalArgumentException("用户名「$trimmedUser」已存在")
             }
 
-            val salt = generateSalt()
-            val hash = hashPassword(password, salt)
+            val (hash, salt) = PasswordCodec.createCredentials(password)
+            val resolvedHint = PasswordCodec.resolveHint(password, passwordHint)
             val now = System.currentTimeMillis()
 
             val createdAccount = db.withTransaction {
@@ -58,6 +100,7 @@ class AccountRepository(
                         username = trimmedUser,
                         passwordHash = hash,
                         salt = salt,
+                        passwordHint = resolvedHint,
                         displayName = trimmedDisplay,
                         createdAt = now
                     )
@@ -114,6 +157,7 @@ class AccountRepository(
                     username = trimmedUser,
                     passwordHash = hash,
                     salt = salt,
+                    passwordHint = resolvedHint,
                     displayName = trimmedDisplay,
                     createdAt = now
                 )
@@ -129,41 +173,80 @@ class AccountRepository(
         if (trimmedUser.isEmpty()) {
             return Result.failure(IllegalArgumentException("请输入用户名"))
         }
-        if (password.isEmpty()) {
-            return Result.failure(IllegalArgumentException("请输入密码"))
-        }
         return runCatching {
             val account = accountDao.getAccountByUsername(trimmedUser)
                 ?: throw IllegalArgumentException("账号不存在")
-            val computedHash = hashPassword(password, account.salt)
-            if (computedHash != account.passwordHash) {
-                throw IllegalArgumentException("密码错误")
+            if (account.hasPassword) {
+                if (password.isEmpty()) {
+                    throw IllegalArgumentException("请输入密码")
+                }
+                if (!PasswordCodec.verify(password, account.passwordHash, account.salt)) {
+                    throw IllegalArgumentException("密码错误")
+                }
             }
             sessionPreferences.setCurrentAccountId(account.id)
             account
         }
     }
 
-    suspend fun changePassword(
-        accountId: Long,
-        oldPassword: String,
-        newPassword: String
-    ): Result<Unit> {
-        if (oldPassword.isEmpty()) {
-            return Result.failure(IllegalArgumentException("请输入原密码"))
-        }
-        if (newPassword.length < 4) {
-            return Result.failure(IllegalArgumentException("新密码至少需要 4 位"))
-        }
+    suspend fun verifyPasswordForAccount(accountId: Long, password: String): Result<AccountEntity> {
         return runCatching {
             val account = accountDao.getAccountById(accountId)
                 ?: throw IllegalArgumentException("账号不存在")
-            if (hashPassword(oldPassword, account.salt) != account.passwordHash) {
-                throw IllegalArgumentException("原密码错误")
+            if (account.hasPassword) {
+                if (password.isEmpty()) {
+                    throw IllegalArgumentException("请输入目标账号密码")
+                }
+                if (!PasswordCodec.verify(password, account.passwordHash, account.salt)) {
+                    throw IllegalArgumentException("密码错误")
+                }
             }
-            val newSalt = generateSalt()
-            val newHash = hashPassword(newPassword, newSalt)
-            accountDao.update(account.copy(passwordHash = newHash, salt = newSalt))
+            account
+        }
+    }
+
+    suspend fun activateAccountSession(accountId: Long) {
+        sessionPreferences.setCurrentAccountId(accountId)
+    }
+
+    suspend fun updatePasswordAndHint(
+        accountId: Long,
+        oldPassword: String,
+        newPassword: String,
+        passwordHint: String
+    ): Result<Boolean> {
+        return runCatching {
+            val account = accountDao.getAccountById(accountId)
+                ?: throw IllegalArgumentException("账号不存在")
+            if (account.hasPassword) {
+                if (oldPassword.isEmpty()) {
+                    throw IllegalArgumentException("请输入原密码")
+                }
+                if (!PasswordCodec.verify(oldPassword, account.passwordHash, account.salt)) {
+                    throw IllegalArgumentException("原密码错误")
+                }
+            }
+            val (newHash, newSalt) = PasswordCodec.createCredentials(newPassword)
+            val resolvedHint = PasswordCodec.resolveHint(newPassword, passwordHint)
+            accountDao.update(
+                account.copy(
+                    passwordHash = newHash,
+                    salt = newSalt,
+                    passwordHint = resolvedHint
+                )
+            )
+            newPassword.isNotEmpty()
+        }
+    }
+
+    suspend fun updatePasswordHint(accountId: Long, newHint: String): Result<Unit> {
+        return runCatching {
+            val account = accountDao.getAccountById(accountId)
+                ?: throw IllegalArgumentException("账号不存在")
+            if (!account.hasPassword) {
+                throw IllegalArgumentException("请先设置登录密码后再配置密码提示")
+            }
+            accountDao.update(account.copy(passwordHint = newHint.trim()))
         }
     }
 
@@ -183,19 +266,5 @@ class AccountRepository(
         runCatching {
             sessionPreferences.setCurrentAccountId(null)
         }
-    }
-
-    private fun generateSalt(): String {
-        val bytes = ByteArray(16)
-        SecureRandom().nextBytes(bytes)
-        return Base64.getEncoder().encodeToString(bytes)
-    }
-
-    private fun hashPassword(password: String, saltBase64: String): String {
-        val salt = Base64.getDecoder().decode(saltBase64)
-        val spec = PBEKeySpec(password.toCharArray(), salt, 10000, 256)
-        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        val hash = factory.generateSecret(spec).encoded
-        return Base64.getEncoder().encodeToString(hash)
     }
 }

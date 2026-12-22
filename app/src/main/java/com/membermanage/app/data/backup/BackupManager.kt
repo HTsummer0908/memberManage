@@ -2,6 +2,7 @@ package com.membermanage.app.data.backup
 
 import androidx.room.withTransaction
 import com.membermanage.app.data.local.AppDatabase
+import com.membermanage.app.data.local.entity.AccountEntity
 import com.membermanage.app.data.local.entity.BillingAddonEntity
 import com.membermanage.app.data.local.entity.BillingConfigEntity
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
@@ -11,6 +12,7 @@ import com.membermanage.app.data.local.entity.MemberEntity
 import com.membermanage.app.data.local.entity.PaymentMode
 import com.membermanage.app.data.local.entity.PriceRuleEntity
 import com.membermanage.app.data.local.entity.TransactionEntity
+import com.membermanage.app.data.repository.PasswordCodec
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -250,170 +252,228 @@ class BackupManager(private val db: AppDatabase) {
         }
     }
 
+    private fun decodeAndValidatePayload(rawJson: String): AccountBackupPayload {
+        val payload = json.decodeFromString<AccountBackupPayload>(rawJson)
+        if (payload.schemaVersion > 4) {
+            throw IllegalArgumentException("备份文件版本过高，请升级应用后导入")
+        }
+        return payload
+    }
+
     suspend fun importAccountJson(accountId: Long, rawJson: String): Result<String> {
         return runCatching {
-            val payload = json.decodeFromString<AccountBackupPayload>(rawJson)
-            if (payload.schemaVersion > 4) {
-                throw IllegalArgumentException("备份文件版本过高，请升级应用后导入")
-            }
-
+            val payload = decodeAndValidatePayload(rawJson)
             db.withTransaction {
-                val txDao = db.transactionDao()
-                val memberDao = db.memberDao()
-                val billingDao = db.billingDao()
-                val sourceDao = db.customerSourceDao()
-                val gameTagDao = db.gameTagDao()
-
-                // Clear current account data before restoring
-                txDao.deleteAllForAccount(accountId)
-                memberDao.deleteAllForAccount(accountId)
-                billingDao.deleteAllConfigsForAccount(accountId)
-                sourceDao.deleteAllForAccount(accountId)
-                gameTagDao.deleteAllForAccount(accountId)
-
-                val sourceEntities = if (payload.customerSources.isEmpty()) {
-                    listOf(
-                        CustomerSourceEntity(accountId = accountId, name = "闲鱼", sortOrder = 0),
-                        CustomerSourceEntity(accountId = accountId, name = "小红书", sortOrder = 1)
-                    )
-                } else {
-                    payload.customerSources.mapIndexed { idx, s ->
-                        CustomerSourceEntity(accountId = accountId, name = s.name, sortOrder = idx)
-                    }
-                }
-                sourceDao.insertAll(sourceEntities)
-
-                val tagEntities = if (payload.gameTags.isEmpty()) {
-                    val fromMembers = payload.members
-                        .map { it.favoriteGame.trim() }
-                        .filter { it.isNotEmpty() }
-                        .distinct()
-                    val base = listOf("桌游", "Switch", "麻将", "剧本杀")
-                    (base + fromMembers).distinct().mapIndexed { idx, g ->
-                        GameTagEntity(accountId = accountId, name = g, sortOrder = idx)
-                    }
-                } else {
-                    payload.gameTags.mapIndexed { idx, g ->
-                        GameTagEntity(accountId = accountId, name = g.name, sortOrder = idx)
-                    }
-                }
-                gameTagDao.insertAll(tagEntities)
-
-                val memberIdMap = mutableMapOf<Long, Long>()
-                for (m in payload.members) {
-                    val newMemberId = memberDao.insert(
-                        MemberEntity(
-                            accountId = accountId,
-                            name = m.name,
-                            phone = m.phone,
-                            source = m.source,
-                            customerType = m.customerType,
-                            favoriteGame = m.favoriteGame,
-                            note = m.note,
-                            balanceCents = m.balanceCents,
-                            totalRechargeCents = m.totalRechargeCents,
-                            totalConsumeCents = m.totalConsumeCents,
-                            totalPlayMinutes = m.totalPlayMinutes,
-                            isArchived = m.isArchived,
-                            createdAt = m.createdAt,
-                            updatedAt = m.updatedAt
-                        )
-                    )
-                    memberIdMap[m.originalId] = newMemberId
-                }
-
-                var restoredAddons = 0
-                if (payload.billingConfigs.isEmpty()) {
-                    billingDao.insertConfig(
-                        BillingConfigEntity(
-                            accountId = accountId,
-                            name = "日常默认方案",
-                            defaultHourlyPriceCents = 2000L,
-                            billingUnitMinutes = 30,
-                            isDefault = true,
-                            createdAt = System.currentTimeMillis()
-                        )
-                    )
-                } else {
-                    var hasDefault = false
-                    for ((index, cfg) in payload.billingConfigs.withIndex()) {
-                        val isDef = cfg.isDefault && !hasDefault
-                        if (isDef) hasDefault = true
-                        val newConfigId = billingDao.insertConfig(
-                            BillingConfigEntity(
-                                accountId = accountId,
-                                name = cfg.name,
-                                defaultHourlyPriceCents = cfg.defaultHourlyPriceCents,
-                                billingUnitMinutes = cfg.billingUnitMinutes,
-                                isDefault = isDef || (!hasDefault && index == payload.billingConfigs.lastIndex),
-                                createdAt = cfg.createdAt
-                            )
-                        )
-                        if (cfg.rules.isNotEmpty()) {
-                            billingDao.insertRules(
-                                cfg.rules.map { r ->
-                                    PriceRuleEntity(
-                                        accountId = accountId,
-                                        configId = newConfigId,
-                                        label = r.label,
-                                        startMinuteOfDay = r.startMinuteOfDay,
-                                        endMinuteOfDay = r.endMinuteOfDay,
-                                        hourlyPriceCents = r.hourlyPriceCents,
-                                        sortOrder = r.sortOrder
-                                    )
-                                }
-                            )
-                        }
-                        if (cfg.addons.isNotEmpty()) {
-                            billingDao.insertAddons(
-                                cfg.addons.mapIndexed { idx, a ->
-                                    BillingAddonEntity(
-                                        accountId = accountId,
-                                        configId = newConfigId,
-                                        name = a.name,
-                                        extraHourlyPriceCents = a.extraHourlyPriceCents,
-                                        hasTimeRange = a.hasTimeRange,
-                                        startMinuteOfDay = a.startMinuteOfDay,
-                                        endMinuteOfDay = a.endMinuteOfDay,
-                                        defaultEnabled = a.defaultEnabled,
-                                        sortOrder = idx
-                                    )
-                                }
-                            )
-                            restoredAddons += cfg.addons.size
-                        }
-                    }
-                }
-
-                var restoredTxCount = 0
-                for (t in payload.transactions) {
-                    val mappedMemberId = memberIdMap[t.originalMemberId] ?: continue
-                    txDao.insert(
-                        TransactionEntity(
-                            accountId = accountId,
-                            memberId = mappedMemberId,
-                            type = t.type,
-                            paymentMode = t.paymentMode,
-                            amountCents = t.amountCents,
-                            giftCents = t.giftCents,
-                            balanceAfterCents = t.balanceAfterCents,
-                            configName = t.configName,
-                            startTimeMillis = t.startTimeMillis,
-                            endTimeMillis = t.endTimeMillis,
-                            durationMinutes = t.durationMinutes,
-                            billedMinutes = t.billedMinutes,
-                            calculatedCents = t.calculatedCents,
-                            feeBreakdownJson = t.feeBreakdownJson,
-                            note = t.note,
-                            isVoided = t.isVoided,
-                            createdAt = t.createdAt
-                        )
-                    )
-                    restoredTxCount++
-                }
-                val addonPart = if (restoredAddons > 0) "（含 $restoredAddons 个附加项）" else ""
-                "导入成功：${payload.members.size} 位客户，${payload.billingConfigs.size} 套计费方案$addonPart，$restoredTxCount 条流水"
+                restorePayloadIntoAccount(accountId, payload)
             }
         }
+    }
+
+    suspend fun importBackupAsNewAccount(
+        rawJson: String,
+        username: String,
+        password: String,
+        displayName: String,
+        passwordHint: String = ""
+    ): Result<Pair<AccountEntity, String>> {
+        val trimmedUser = username.trim()
+        val trimmedDisplay = displayName.trim().ifEmpty { trimmedUser }
+        if (trimmedUser.length < 2) {
+            return Result.failure(IllegalArgumentException("用户名至少需要 2 个字符"))
+        }
+        return runCatching {
+            val payload = decodeAndValidatePayload(rawJson)
+            db.withTransaction {
+                val accountDao = db.accountDao()
+                if (accountDao.getAccountByUsername(trimmedUser) != null) {
+                    throw IllegalArgumentException("用户名「$trimmedUser」已存在，请修改用户名或切换为覆盖已有账号")
+                }
+                val (hash, salt) = PasswordCodec.createCredentials(password)
+                val resolvedHint = PasswordCodec.resolveHint(password, passwordHint)
+                val now = System.currentTimeMillis()
+                val newAccountId = accountDao.insert(
+                    AccountEntity(
+                        username = trimmedUser,
+                        passwordHash = hash,
+                        salt = salt,
+                        passwordHint = resolvedHint,
+                        displayName = trimmedDisplay,
+                        createdAt = now
+                    )
+                )
+                val account = AccountEntity(
+                    id = newAccountId,
+                    username = trimmedUser,
+                    passwordHash = hash,
+                    salt = salt,
+                    passwordHint = resolvedHint,
+                    displayName = trimmedDisplay,
+                    createdAt = now
+                )
+                val summaryMsg = restorePayloadIntoAccount(newAccountId, payload)
+                account to summaryMsg
+            }
+        }
+    }
+
+    private suspend fun restorePayloadIntoAccount(
+        accountId: Long,
+        payload: AccountBackupPayload
+    ): String {
+        val txDao = db.transactionDao()
+        val memberDao = db.memberDao()
+        val billingDao = db.billingDao()
+        val sourceDao = db.customerSourceDao()
+        val gameTagDao = db.gameTagDao()
+
+        // Clear target account data before restoring
+        txDao.deleteAllForAccount(accountId)
+        memberDao.deleteAllForAccount(accountId)
+        billingDao.deleteAllConfigsForAccount(accountId)
+        sourceDao.deleteAllForAccount(accountId)
+        gameTagDao.deleteAllForAccount(accountId)
+
+        val sourceEntities = if (payload.customerSources.isEmpty()) {
+            listOf(
+                CustomerSourceEntity(accountId = accountId, name = "闲鱼", sortOrder = 0),
+                CustomerSourceEntity(accountId = accountId, name = "小红书", sortOrder = 1)
+            )
+        } else {
+            payload.customerSources.mapIndexed { idx, s ->
+                CustomerSourceEntity(accountId = accountId, name = s.name, sortOrder = idx)
+            }
+        }
+        sourceDao.insertAll(sourceEntities)
+
+        val tagEntities = if (payload.gameTags.isEmpty()) {
+            val fromMembers = payload.members
+                .map { it.favoriteGame.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+            val base = listOf("桌游", "Switch", "麻将", "剧本杀")
+            (base + fromMembers).distinct().mapIndexed { idx, g ->
+                GameTagEntity(accountId = accountId, name = g, sortOrder = idx)
+            }
+        } else {
+            payload.gameTags.mapIndexed { idx, g ->
+                GameTagEntity(accountId = accountId, name = g.name, sortOrder = idx)
+            }
+        }
+        gameTagDao.insertAll(tagEntities)
+
+        val memberIdMap = mutableMapOf<Long, Long>()
+        for (m in payload.members) {
+            val newMemberId = memberDao.insert(
+                MemberEntity(
+                    accountId = accountId,
+                    name = m.name,
+                    phone = m.phone,
+                    source = m.source,
+                    customerType = m.customerType,
+                    favoriteGame = m.favoriteGame,
+                    note = m.note,
+                    balanceCents = m.balanceCents,
+                    totalRechargeCents = m.totalRechargeCents,
+                    totalConsumeCents = m.totalConsumeCents,
+                    totalPlayMinutes = m.totalPlayMinutes,
+                    isArchived = m.isArchived,
+                    createdAt = m.createdAt,
+                    updatedAt = m.updatedAt
+                )
+            )
+            memberIdMap[m.originalId] = newMemberId
+        }
+
+        var restoredAddons = 0
+        if (payload.billingConfigs.isEmpty()) {
+            billingDao.insertConfig(
+                BillingConfigEntity(
+                    accountId = accountId,
+                    name = "日常默认方案",
+                    defaultHourlyPriceCents = 2000L,
+                    billingUnitMinutes = 30,
+                    isDefault = true,
+                    createdAt = System.currentTimeMillis()
+                )
+            )
+        } else {
+            var hasDefault = false
+            for ((index, cfg) in payload.billingConfigs.withIndex()) {
+                val isDef = cfg.isDefault && !hasDefault
+                if (isDef) hasDefault = true
+                val newConfigId = billingDao.insertConfig(
+                    BillingConfigEntity(
+                        accountId = accountId,
+                        name = cfg.name,
+                        defaultHourlyPriceCents = cfg.defaultHourlyPriceCents,
+                        billingUnitMinutes = cfg.billingUnitMinutes,
+                        isDefault = isDef || (!hasDefault && index == payload.billingConfigs.lastIndex),
+                        createdAt = cfg.createdAt
+                    )
+                )
+                if (cfg.rules.isNotEmpty()) {
+                    billingDao.insertRules(
+                        cfg.rules.map { r ->
+                            PriceRuleEntity(
+                                accountId = accountId,
+                                configId = newConfigId,
+                                label = r.label,
+                                startMinuteOfDay = r.startMinuteOfDay,
+                                endMinuteOfDay = r.endMinuteOfDay,
+                                hourlyPriceCents = r.hourlyPriceCents,
+                                sortOrder = r.sortOrder
+                            )
+                        }
+                    )
+                }
+                if (cfg.addons.isNotEmpty()) {
+                    billingDao.insertAddons(
+                        cfg.addons.mapIndexed { idx, a ->
+                            BillingAddonEntity(
+                                accountId = accountId,
+                                configId = newConfigId,
+                                name = a.name,
+                                extraHourlyPriceCents = a.extraHourlyPriceCents,
+                                hasTimeRange = a.hasTimeRange,
+                                startMinuteOfDay = a.startMinuteOfDay,
+                                endMinuteOfDay = a.endMinuteOfDay,
+                                defaultEnabled = a.defaultEnabled,
+                                sortOrder = idx
+                            )
+                        }
+                    )
+                    restoredAddons += cfg.addons.size
+                }
+            }
+        }
+
+        var restoredTxCount = 0
+        for (t in payload.transactions) {
+            val mappedMemberId = memberIdMap[t.originalMemberId] ?: continue
+            txDao.insert(
+                TransactionEntity(
+                    accountId = accountId,
+                    memberId = mappedMemberId,
+                    type = t.type,
+                    paymentMode = t.paymentMode,
+                    amountCents = t.amountCents,
+                    giftCents = t.giftCents,
+                    balanceAfterCents = t.balanceAfterCents,
+                    configName = t.configName,
+                    startTimeMillis = t.startTimeMillis,
+                    endTimeMillis = t.endTimeMillis,
+                    durationMinutes = t.durationMinutes,
+                    billedMinutes = t.billedMinutes,
+                    calculatedCents = t.calculatedCents,
+                    feeBreakdownJson = t.feeBreakdownJson,
+                    note = t.note,
+                    isVoided = t.isVoided,
+                    createdAt = t.createdAt
+                )
+            )
+            restoredTxCount++
+        }
+        val addonPart = if (restoredAddons > 0) "（含 $restoredAddons 个附加项）" else ""
+        return "导入成功：${payload.members.size} 位客户，${payload.billingConfigs.size} 套计费方案$addonPart，$restoredTxCount 条流水"
     }
 }

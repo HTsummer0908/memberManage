@@ -33,9 +33,13 @@ data class AccountEntity(
     val username: String,
     @ColumnInfo(name = "password_hash") val passwordHash: String,
     val salt: String,
+    @ColumnInfo(name = "password_hint") val passwordHint: String = "",
     @ColumnInfo(name = "display_name") val displayName: String,
     @ColumnInfo(name = "created_at") val createdAt: Long
 )
+
+val AccountEntity.hasPassword: Boolean
+    get() = passwordHash.isNotEmpty()
 
 @Entity(
     tableName = "members",

@@ -3,6 +3,7 @@ package com.membermanage.app.ui.settings
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,8 +17,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.ChevronRight
@@ -25,15 +28,19 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Label
+import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -55,12 +62,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.membermanage.app.data.backup.BackupPreviewInfo
 import com.membermanage.app.data.local.entity.AccountEntity
 import com.membermanage.app.data.local.entity.BillingConfigWithRules
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
 import com.membermanage.app.data.local.entity.GameTagEntity
+import com.membermanage.app.data.local.entity.hasPassword
 import com.membermanage.app.domain.update.AppUpdateInfo
 import com.membermanage.app.ui.components.LedgerCard
 import com.membermanage.app.ui.theme.ArrearsRed
@@ -87,7 +96,8 @@ fun SettingsScreen(
     onCheckUpdate: () -> Unit,
     onStartTutorial: () -> Unit,
     onUpdateDisplayName: (String) -> Unit,
-    onChangePassword: (oldPwd: String, newPwd: String) -> Unit,
+    onUpdatePasswordAndHint: (oldPwd: String, newPwd: String, hint: String) -> Unit,
+    onUpdatePasswordHint: (hint: String) -> Unit,
     onExportJson: suspend () -> Result<String>,
     onInspectBackup: (String) -> Result<BackupPreviewInfo>,
     onImportJson: (String) -> Unit,
@@ -99,6 +109,7 @@ fun SettingsScreen(
 
     var showEditNameDialog by remember { mutableStateOf(false) }
     var showChangePwdDialog by remember { mutableStateOf(false) }
+    var showEditHintDialog by remember { mutableStateOf(false) }
     var pendingImportJson by remember { mutableStateOf<String?>(null) }
     var pendingPreview by remember { mutableStateOf<BackupPreviewInfo?>(null) }
 
@@ -249,10 +260,23 @@ fun SettingsScreen(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         SettingsActionRow(
                             icon = Icons.Default.Lock,
-                            title = "修改密码",
-                            subtitle = "",
+                            title = "登录密码",
+                            subtitle = if (account?.hasPassword == true) {
+                                "已开启密码校验 · 点击修改或取消密码"
+                            } else {
+                                "当前免密登录 · 点击可设置密码"
+                            },
                             onClick = { showChangePwdDialog = true }
                         )
+                        if (account?.hasPassword == true) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            SettingsActionRow(
+                                icon = Icons.Default.Lightbulb,
+                                title = "密码提示信息",
+                                subtitle = account.passwordHint.ifBlank { "未配置，点击可添加或修改" },
+                                onClick = { showEditHintDialog = true }
+                            )
+                        }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         SettingsActionRow(
                             icon = Icons.Default.HelpOutline,
@@ -318,29 +342,128 @@ fun SettingsScreen(
     }
 
     if (showChangePwdDialog) {
+        val currentlyHasPassword = account?.hasPassword == true
         var oldPwd by remember { mutableStateOf("") }
         var newPwd by remember { mutableStateOf("") }
+        var pwdHint by remember { mutableStateOf(account?.passwordHint.orEmpty()) }
+        var showOld by remember { mutableStateOf(false) }
+        var showNew by remember { mutableStateOf(false) }
+        val canConfirm = if (currentlyHasPassword) oldPwd.isNotEmpty() else newPwd.isNotEmpty()
         AlertDialog(
             onDismissRequest = { showChangePwdDialog = false },
-            title = { Text("修改密码") },
+            title = {
+                Text(if (currentlyHasPassword) "修改 / 取消密码" else "设置登录密码")
+            },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = oldPwd,
-                        onValueChange = { oldPwd = it },
-                        label = { Text("原密码") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (currentlyHasPassword) {
+                        OutlinedTextField(
+                            value = oldPwd,
+                            onValueChange = { oldPwd = it },
+                            label = { Text("原密码 *") },
+                            singleLine = true,
+                            visualTransformation = if (showOld) VisualTransformation.None else PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            trailingIcon = {
+                                IconButton(onClick = { showOld = !showOld }) {
+                                    Icon(
+                                        imageVector = if (showOld) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = null
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        Text(
+                            text = "当前账号未设置密码，设置后将在切换账号登录时进行校验。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
                     OutlinedTextField(
                         value = newPwd,
                         onValueChange = { newPwd = it },
-                        label = { Text("新密码（至少4位）") },
+                        label = {
+                            Text(if (currentlyHasPassword) "新密码（留空可取消密码）" else "新密码（无长度限制）")
+                        },
                         singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
+                        visualTransformation = if (showNew) VisualTransformation.None else PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            IconButton(onClick = { showNew = !showNew }) {
+                                Icon(
+                                    imageVector = if (showNew) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = null
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (currentlyHasPassword && newPwd.isEmpty()) {
+                        Text(
+                            text = "提示：新密码保持留空并点击确认，将清除登录密码及提示并改为免密登录。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SecondaryTeal
+                        )
+                    }
+
+                    AnimatedVisibility(visible = newPwd.isNotEmpty()) {
+                        OutlinedTextField(
+                            value = pwdHint,
+                            onValueChange = { pwdHint = it },
+                            label = { Text("密码提示信息（选填）") },
+                            placeholder = { Text("例如：常用尾号 / 店门密码规律") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onUpdatePasswordAndHint(
+                            oldPwd,
+                            newPwd,
+                            if (newPwd.isNotEmpty()) pwdHint else ""
+                        )
+                        showChangePwdDialog = false
+                    },
+                    enabled = canConfirm
+                ) {
+                    Text(if (currentlyHasPassword && newPwd.isEmpty()) "确认取消密码" else "确认保存")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showChangePwdDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
+    if (showEditHintDialog && account != null) {
+        var hintInput by remember(account.passwordHint) { mutableStateOf(account.passwordHint) }
+        AlertDialog(
+            onDismissRequest = { showEditHintDialog = false },
+            title = { Text("密码提示信息") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "忘记密码时可在登录页点击查看此提示，留空保存可清空提示。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = hintInput,
+                        onValueChange = { hintInput = it },
+                        label = { Text("密码提示") },
+                        placeholder = { Text("例如：常用数字组合") },
+                        singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -348,14 +471,13 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        onChangePassword(oldPwd, newPwd)
-                        showChangePwdDialog = false
-                    },
-                    enabled = oldPwd.isNotEmpty() && newPwd.length >= 4
-                ) { Text("确认") }
+                        onUpdatePasswordHint(hintInput)
+                        showEditHintDialog = false
+                    }
+                ) { Text("保存") }
             },
             dismissButton = {
-                TextButton(onClick = { showChangePwdDialog = false }) { Text("取消") }
+                TextButton(onClick = { showEditHintDialog = false }) { Text("取消") }
             }
         )
     }

@@ -150,6 +150,10 @@ class BackupCompatibilityTest {
         val encoded = compatJson.encodeToString(payload)
         assertTrue(encoded.contains("\"schemaVersion\":2"))
         assertTrue(encoded.contains("\"formatRevision\":4"))
+        // Exported backup holds single-ledger metadata (username/displayName) and never account secrets
+        assertTrue(!encoded.contains("passwordHash"))
+        assertTrue(!encoded.contains("\"salt\""))
+        assertTrue(!encoded.contains("passwordHint"))
 
         val decoded = compatJson.decodeFromString<AccountBackupPayload>(encoded)
         assertEquals(2, decoded.schemaVersion)

@@ -57,10 +57,70 @@ class AuthViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun register(username: String, password: String, displayName: String) {
+    fun register(
+        username: String,
+        password: String,
+        displayName: String,
+        passwordHint: String = ""
+    ) {
         viewModelScope.launch {
-            val result = container.accountRepository.register(username, password, displayName)
+            val result = container.accountRepository.register(username, password, displayName, passwordHint)
             result.onFailure { _authMessage.value = it.message ?: "注册失败" }
+        }
+    }
+
+    fun inspectBackupSummary(rawJson: String): Result<BackupPreviewInfo> {
+        return container.backupManager.inspectBackupSummary(rawJson)
+    }
+
+    fun importBackupAsNewAccount(
+        rawJson: String,
+        username: String,
+        password: String,
+        displayName: String,
+        passwordHint: String = "",
+        onSuccess: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            container.backupManager.importBackupAsNewAccount(
+                rawJson = rawJson,
+                username = username,
+                password = password,
+                displayName = displayName,
+                passwordHint = passwordHint
+            ).onSuccess { (account, msg) ->
+                container.sessionPreferences.markTutorialCompleted(account.id)
+                container.accountRepository.activateAccountSession(account.id)
+                onSuccess(msg)
+            }.onFailure { err ->
+                onError(err.message ?: "导入失败")
+            }
+        }
+    }
+
+    fun importBackupIntoExistingAccount(
+        accountId: Long,
+        password: String,
+        rawJson: String,
+        onSuccess: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            container.accountRepository.verifyPasswordForAccount(accountId, password)
+                .onFailure { err ->
+                    onError(err.message ?: "密码校验失败")
+                }
+                .onSuccess { account ->
+                    container.backupManager.importAccountJson(account.id, rawJson)
+                        .onSuccess { msg ->
+                            container.accountRepository.activateAccountSession(account.id)
+                            onSuccess(msg)
+                        }
+                        .onFailure { err ->
+                            onError("导入失败：${err.message ?: "格式无效"}")
+                        }
+                }
         }
     }
 }
@@ -164,6 +224,9 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val toastEvents = _toastEvents.asSharedFlow()
+
+    private val _pendingEntryNotice = MutableStateFlow<String?>(null)
+    val pendingEntryNotice: StateFlow<String?> = _pendingEntryNotice
 
     private val _isSubmitting = MutableStateFlow(false)
     val isSubmitting: StateFlow<Boolean> = _isSubmitting
@@ -515,16 +578,43 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun changePassword(oldPassword: String, newPassword: String, onSuccess: () -> Unit = {}) {
+    fun updatePasswordAndHint(
+        oldPassword: String,
+        newPassword: String,
+        passwordHint: String,
+        onSuccess: () -> Unit = {}
+    ) {
         val accountId = requireAccountId() ?: return
         viewModelScope.launch {
-            container.accountRepository.changePassword(accountId, oldPassword, newPassword)
-                .onSuccess {
-                    _toastEvents.emit("密码修改成功")
+            container.accountRepository.updatePasswordAndHint(accountId, oldPassword, newPassword, passwordHint)
+                .onSuccess { hasPwd ->
+                    _toastEvents.emit(if (hasPwd) "密码设置已更新" else "已清除密码，后续可免密登录")
                     onSuccess()
                 }
                 .onFailure { _toastEvents.emit(it.message ?: "修改失败") }
         }
+    }
+
+    fun updatePasswordHint(passwordHint: String, onSuccess: () -> Unit = {}) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.accountRepository.updatePasswordHint(accountId, passwordHint)
+                .onSuccess {
+                    _toastEvents.emit(if (passwordHint.trim().isEmpty()) "密码提示已清空" else "密码提示已更新")
+                    onSuccess()
+                }
+                .onFailure { _toastEvents.emit(it.message ?: "更新失败") }
+        }
+    }
+
+    fun postEntryNotice(message: String) {
+        _pendingEntryNotice.value = message
+    }
+
+    fun consumeEntryNotice(): String? {
+        val msg = _pendingEntryNotice.value
+        _pendingEntryNotice.value = null
+        return msg
     }
 
     fun logout() {
@@ -708,6 +798,19 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         } else {
             container.appUpdateManager.buildOpenBrowserIntent(url)
         }
+
+    fun maybeAutoStartTutorial(accountId: Long, onTriggered: () -> Unit) {
+        viewModelScope.launch {
+            val completed = container.sessionPreferences.completedTutorialAccountIds.first()
+            if (accountId in completed) return@launch
+            val existingMembers = container.memberRepository.observeMembers(accountId).first()
+            val existingTxs = container.transactionRepository.observeAllTransactions(accountId).first()
+            if (existingMembers.isEmpty() && existingTxs.isEmpty()) {
+                onTriggered()
+                startTutorial()
+            }
+        }
+    }
 
     fun startTutorial() {
         val accountId = currentAccountId.value ?: return
