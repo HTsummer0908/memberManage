@@ -1,17 +1,18 @@
 package com.membermanage.app.ui.components
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -60,8 +61,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.membermanage.app.data.local.entity.BillingConfigWithRules
 import com.membermanage.app.data.local.entity.CustomerType
@@ -76,49 +81,188 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.roundToInt
+
+internal fun calculateEqualWidthSlots(totalWidth: Int, count: Int): List<Pair<Int, Int>> {
+    if (count <= 0) return emptyList()
+    val safeTotal = totalWidth.coerceAtLeast(0)
+    return List(count) { i ->
+        val start = (i * safeTotal) / count
+        val end = ((i + 1) * safeTotal) / count
+        start to (end - start).coerceAtLeast(0)
+    }
+}
+
+internal fun interpolatePillBounds(
+    slotBounds: List<Pair<Int, Int>>,
+    position: Float,
+    maxWidth: Int
+): Pair<Int, Int> {
+    if (slotBounds.isEmpty()) return 0 to 0
+    val safeMaxW = maxWidth.coerceAtLeast(0)
+    val clamped = position.coerceIn(0f, slotBounds.lastIndex.toFloat())
+    val lo = floor(clamped).toInt().coerceIn(0, slotBounds.lastIndex)
+    val hi = ceil(clamped).toInt().coerceIn(0, slotBounds.lastIndex)
+    val frac = (clamped - lo).coerceIn(0f, 1f)
+    val (loX, loW) = slotBounds[lo]
+    val (hiX, hiW) = slotBounds[hi]
+    val drawX = (loX + (hiX - loX) * frac).roundToInt().coerceIn(0, safeMaxW)
+    val drawW = (loW + (hiW - loW) * frac).roundToInt().coerceIn(0, (safeMaxW - drawX).coerceAtLeast(0))
+    return drawX to drawW
+}
 
 @Composable
 fun SegmentedPillBar(
     options: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    equalWidth: Boolean = true,
+    outerCorner: Dp = 14.dp,
+    innerCorner: Dp = 10.dp,
+    trackPadding: Dp = 4.dp,
+    itemVerticalPadding: Dp = 8.dp,
+    itemHorizontalPadding: Dp = 4.dp,
+    textStyle: TextStyle = MaterialTheme.typography.labelLarge,
+    selectedFontWeight: FontWeight = FontWeight.Bold,
+    unselectedFontWeight: FontWeight = FontWeight.Medium,
+    border: BorderStroke? = null
 ) {
+    if (options.isEmpty()) return
+    val count = options.size
+    val safeSelected = selectedIndex.coerceIn(0, options.lastIndex)
+    val animIndex = remember { Animatable(safeSelected.toFloat()) }
+
+    LaunchedEffect(safeSelected, count) {
+        val target = safeSelected.toFloat()
+        if (animIndex.value > (count - 1).toFloat()) {
+            animIndex.snapTo(target)
+        } else if (animIndex.value != target) {
+            val distance = abs(animIndex.value - target)
+            val durationMs = (180 + (distance * 30f).roundToInt()).coerceIn(180, 270)
+            animIndex.animateTo(
+                targetValue = target,
+                animationSpec = androidx.compose.animation.core.tween(
+                    durationMillis = durationMs,
+                    easing = FastOutSlowInEasing
+                )
+            )
+        }
+    }
+
+    val visualSelectedIndex by remember(count) {
+        derivedStateOf {
+            animIndex.value.roundToInt().coerceIn(0, count - 1)
+        }
+    }
+
+    val thumbShape = remember(innerCorner) { RoundedCornerShape(innerCorner) }
+    val surfaceModifier = if (equalWidth) modifier.fillMaxWidth() else modifier
+
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(14.dp),
-        modifier = modifier.fillMaxWidth()
+        shape = RoundedCornerShape(outerCorner),
+        border = border,
+        modifier = surfaceModifier
     ) {
-        Row(modifier = Modifier.padding(4.dp)) {
-            options.forEachIndexed { idx, label ->
-                val selected = idx == selectedIndex
-                val bg by animateColorAsState(
-                    targetValue = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
-                    animationSpec = tween(160),
-                    label = "segBg"
-                )
-                val fg by animateColorAsState(
-                    targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    animationSpec = tween(160),
-                    label = "segFg"
-                )
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(bg)
-                        .clickable { onSelect(idx) }
-                        .padding(vertical = 8.dp, horizontal = 4.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = fg,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+        Layout(
+            modifier = Modifier.padding(trackPadding),
+            content = {
+                // Single sliding thumb rendered underneath labels so two tabs never highlight simultaneously
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = thumbShape,
+                    shadowElevation = 1.dp,
+                    modifier = Modifier.fillMaxSize()
+                ) {}
+
+                options.forEachIndexed { idx, label ->
+                    val isVisualSelected = idx == visualSelectedIndex
+                    val fgColor = if (isVisualSelected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(thumbShape)
+                            .clickable(
+                                interactionSource = remember(idx, count) { MutableInteractionSource() },
+                                indication = null
+                            ) { onSelect(idx) }
+                            .padding(vertical = itemVerticalPadding, horizontal = itemHorizontalPadding),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            style = textStyle,
+                            fontWeight = if (isVisualSelected) selectedFontWeight else unselectedFontWeight,
+                            color = fgColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        ) { measurables, constraints ->
+            val thumbMeasurable = measurables[0]
+            val itemMeasurables = measurables.subList(1, measurables.size)
+
+            val slotBounds: List<Pair<Int, Int>>
+            val itemPlaceables: List<androidx.compose.ui.layout.Placeable>
+
+            if (equalWidth && constraints.hasBoundedWidth) {
+                val totalW = constraints.maxWidth.coerceAtLeast(count)
+                val partitions = calculateEqualWidthSlots(totalW, count)
+                slotBounds = partitions
+                itemPlaceables = itemMeasurables.mapIndexed { i, measurable ->
+                    val w = partitions[i].second
+                    measurable.measure(
+                        constraints.copy(minWidth = w, maxWidth = w, minHeight = 0)
                     )
+                }
+            } else if (equalWidth) {
+                val loose = constraints.copy(minWidth = 0, minHeight = 0)
+                val natural = itemMeasurables.map { it.measure(loose) }
+                val maxSlotW = natural.maxOfOrNull { it.width } ?: 0
+                itemPlaceables = itemMeasurables.map { measurable ->
+                    measurable.measure(
+                        constraints.copy(minWidth = maxSlotW, maxWidth = maxSlotW, minHeight = 0)
+                    )
+                }
+                slotBounds = List(count) { i -> (i * maxSlotW) to maxSlotW }
+            } else {
+                val loose = constraints.copy(minWidth = 0, minHeight = 0)
+                itemPlaceables = itemMeasurables.map { it.measure(loose) }
+                var x = 0
+                slotBounds = itemPlaceables.map { p ->
+                    val pair = x to p.width
+                    x += p.width
+                    pair
+                }
+            }
+
+            val totalWidth = slotBounds.sumOf { it.second }.coerceIn(constraints.minWidth, constraints.maxWidth)
+            val rowHeight = (itemPlaceables.maxOfOrNull { it.height } ?: 0)
+                .coerceIn(constraints.minHeight, constraints.maxHeight)
+
+            val (drawX, drawW) = interpolatePillBounds(
+                slotBounds = slotBounds,
+                position = animIndex.value,
+                maxWidth = totalWidth
+            )
+
+            val thumbPlaceable = thumbMeasurable.measure(
+                Constraints.fixed(width = drawW, height = rowHeight)
+            )
+
+            layout(totalWidth, rowHeight) {
+                thumbPlaceable.placeRelative(drawX, 0)
+                itemPlaceables.forEachIndexed { i, p ->
+                    val dy = ((rowHeight - p.height) / 2).coerceAtLeast(0)
+                    p.placeRelative(slotBounds[i].first, dy)
                 }
             }
         }

@@ -1,7 +1,6 @@
 package com.membermanage.app.ui.components
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
@@ -15,11 +14,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,12 +35,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
@@ -113,44 +107,24 @@ fun TrendChartCard(
                         label = "pulseAlpha"
                     ).value
                 } else 0f
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(12.dp),
+                val periods = TrendPeriod.entries
+                SegmentedPillBar(
+                    options = periods.map { it.label },
+                    selectedIndex = periods.indexOf(selectedPeriod).coerceAtLeast(0),
+                    onSelect = { idx -> onSelectPeriod(periods[idx]) },
+                    equalWidth = false,
+                    outerCorner = 12.dp,
+                    innerCorner = 9.dp,
+                    trackPadding = 3.dp,
+                    itemVerticalPadding = 5.dp,
+                    itemHorizontalPadding = 10.dp,
+                    textStyle = MaterialTheme.typography.labelMedium,
+                    selectedFontWeight = FontWeight.SemiBold,
+                    unselectedFontWeight = FontWeight.SemiBold,
                     border = if (highlightPeriodSwitcher) {
                         BorderStroke(2.dp, PrimaryBlue.copy(alpha = pulseAlpha))
                     } else null
-                ) {
-                    Row(modifier = Modifier.padding(3.dp)) {
-                        TrendPeriod.entries.forEach { period ->
-                            val isSelected = period == selectedPeriod
-                            val bgColor by animateColorAsState(
-                                targetValue = if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent,
-                                animationSpec = tween(180),
-                                label = "tabBg"
-                            )
-                            val txtColor by animateColorAsState(
-                                targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                animationSpec = tween(180),
-                                label = "tabTxt"
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(bgColor)
-                                    .clickable { onSelectPeriod(period) }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = period.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = txtColor
-                                )
-                            }
-                        }
-                    }
-                }
+                )
             }
 
             Spacer(modifier = Modifier.height(14.dp))
