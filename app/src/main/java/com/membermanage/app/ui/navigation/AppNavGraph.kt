@@ -1,5 +1,7 @@
 package com.membermanage.app.ui.navigation
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.RepeatMode
@@ -44,7 +46,9 @@ import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShoppingBag
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -78,8 +82,10 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import java.io.File
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -88,6 +94,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.membermanage.app.domain.summary.SummaryCalculator
+import com.membermanage.app.domain.update.UpdateDownloadState
 import com.membermanage.app.ui.AuthViewModel
 import com.membermanage.app.ui.WorkspaceViewModel
 import com.membermanage.app.ui.auth.AuthScreen
@@ -95,6 +102,9 @@ import com.membermanage.app.ui.billing.ManualConsumeScreen
 import com.membermanage.app.ui.billing.PlayConsumeScreen
 import com.membermanage.app.ui.billing.RechargeScreen
 import com.membermanage.app.ui.components.LedgerCard
+import com.membermanage.app.ui.components.UpdateCenterDialog
+import com.membermanage.app.ui.theme.ArrearsRed
+import com.membermanage.app.ui.theme.SecondaryTeal
 import com.membermanage.app.ui.details.TransactionDetailsScreen
 import com.membermanage.app.ui.members.AddMemberDialog
 import com.membermanage.app.ui.members.MemberDetailScreen
@@ -181,6 +191,60 @@ fun MemberManageRoot(
     val completedTutorialIds by workspaceViewModel.completedTutorialAccountIds.collectAsStateWithLifecycle()
     val tutorialStep by workspaceViewModel.tutorialStep.collectAsStateWithLifecycle()
     val tutorialMemberId by workspaceViewModel.tutorialMemberId.collectAsStateWithLifecycle()
+    val updatePreferences by workspaceViewModel.updatePreferences.collectAsStateWithLifecycle()
+    val availableUpdate by workspaceViewModel.availableUpdate.collectAsStateWithLifecycle()
+    val hasPendingUpdateBadge by workspaceViewModel.hasPendingUpdateBadge.collectAsStateWithLifecycle()
+    val lastCheckedUpdate by workspaceViewModel.lastCheckedUpdate.collectAsStateWithLifecycle()
+    val showUpdateDialog by workspaceViewModel.showUpdateDialog.collectAsStateWithLifecycle()
+    val isCheckingUpdate by workspaceViewModel.isCheckingUpdate.collectAsStateWithLifecycle()
+    val updateCheckError by workspaceViewModel.updateCheckError.collectAsStateWithLifecycle()
+    val downloadState by workspaceViewModel.downloadState.collectAsStateWithLifecycle()
+
+    val context = LocalContext.current
+    var pendingInstallPath by remember { mutableStateOf<String?>(null) }
+    var showInstallPermDialogForPath by remember { mutableStateOf<String?>(null) }
+    var bannerDismissedForSession by remember { mutableStateOf(false) }
+
+    fun launchApkInstall(filePath: String) {
+        val file = File(filePath)
+        if (!file.exists()) {
+            workspaceViewModel.notifyUser("安装包缓存已失效，请重新下载")
+            return
+        }
+        if (!workspaceViewModel.canInstallPackages()) {
+            pendingInstallPath = filePath
+            showInstallPermDialogForPath = filePath
+            return
+        }
+        runCatching {
+            context.startActivity(workspaceViewModel.buildInstallIntent(file))
+            workspaceViewModel.dismissUpdateDialog()
+            workspaceViewModel.resetDownloadStateAfterInstallLaunch()
+        }.onFailure { err ->
+            workspaceViewModel.notifyUser("调起系统安装失败：${err.message ?: "未知错误"}")
+        }
+    }
+
+    val installPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        val path = pendingInstallPath ?: return@rememberLauncherForActivityResult
+        pendingInstallPath = null
+        if (workspaceViewModel.canInstallPackages()) {
+            launchApkInstall(path)
+        } else {
+            workspaceViewModel.notifyUser("尚未授予“安装未知应用”权限，授权后可点立即安装")
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        workspaceViewModel.maybeRunSilentUpdateCheck()
+    }
+
+    LaunchedEffect(downloadState) {
+        val ready = downloadState as? UpdateDownloadState.ReadyToInstall ?: return@LaunchedEffect
+        launchApkInstall(ready.filePath)
+    }
 
     var activeTab by rememberSaveable { mutableIntStateOf(MainTab.SUMMARY) }
     var showQuickAddSheet by remember { mutableStateOf(false) }
@@ -220,6 +284,7 @@ fun MemberManageRoot(
                     activeTab = activeTab,
                     isQuickAddOpen = showQuickAddSheet,
                     tutorialStep = tutorialStep,
+                    hasSettingsBadge = hasPendingUpdateBadge,
                     onSelectTab = { tab ->
                         activeTab = tab
                         if (tutorialStep == 3 && tab == MainTab.DETAILS) {
@@ -313,6 +378,9 @@ fun MemberManageRoot(
                                         billingConfigs = billingConfigs,
                                         customerSources = customerSources,
                                         gameTags = gameTags,
+                                        currentVersionName = workspaceViewModel.currentVersionName,
+                                        availableUpdate = availableUpdate,
+                                        hasUpdateBadge = hasPendingUpdateBadge,
                                         onNavigateToBillingConfigs = {
                                             navController.navigate(Routes.BILLING_CONFIGS)
                                         },
@@ -321,6 +389,9 @@ fun MemberManageRoot(
                                         },
                                         onNavigateToGameTags = {
                                             navController.navigate(Routes.GAME_TAGS)
+                                        },
+                                        onCheckUpdate = {
+                                            workspaceViewModel.checkUpdateManually()
                                         },
                                         onStartTutorial = {
                                             activeTab = MainTab.SUMMARY
@@ -340,6 +411,26 @@ fun MemberManageRoot(
                                     )
                                 }
                             }
+                        }
+
+                        // Silent update non-intrusive banner on Summary tab
+                        val silentUpdate = availableUpdate
+                        if (hasPendingUpdateBadge &&
+                            silentUpdate != null &&
+                            !bannerDismissedForSession &&
+                            tutorialStep == null &&
+                            !showQuickAddSheet &&
+                            !showUpdateDialog &&
+                            activeTab == MainTab.SUMMARY
+                        ) {
+                            UpdateAvailableBanner(
+                                versionName = silentUpdate.versionName,
+                                onViewUpdate = { workspaceViewModel.openAvailableUpdateDialog() },
+                                onDismissForSession = { bannerDismissedForSession = true },
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                            )
                         }
 
                         // Tutorial coachmark overlay on Main Tabs (always positioned cleanly above bottom dock)
@@ -759,6 +850,121 @@ fun MemberManageRoot(
             }
         )
     }
+
+    if (showUpdateDialog) {
+        val activeInfo = lastCheckedUpdate ?: availableUpdate
+        UpdateCenterDialog(
+            currentVersionName = workspaceViewModel.currentVersionName,
+            updateInfo = activeInfo,
+            isChecking = isCheckingUpdate,
+            checkError = updateCheckError,
+            downloadState = downloadState,
+            preferences = updatePreferences,
+            onDismiss = { workspaceViewModel.dismissUpdateDialog() },
+            onRecheck = { mirrorOverride -> workspaceViewModel.checkUpdateManually(mirrorOverride) },
+            onStartDownload = { mirrorOverride -> workspaceViewModel.startUpdateDownload(mirrorOverride) },
+            onCancelDownload = { workspaceViewModel.cancelUpdateDownload() },
+            onInstallReadyApk = { filePath -> launchApkInstall(filePath) },
+            onOpenBrowser = {
+                val targetUrl = activeInfo?.htmlUrl?.takeIf { it.isNotBlank() }
+                runCatching {
+                    context.startActivity(workspaceViewModel.buildOpenBrowserIntent(targetUrl))
+                }.onFailure {
+                    workspaceViewModel.notifyUser("未找到可用的系统浏览器")
+                }
+            },
+            onIgnoreVersion = { ver -> workspaceViewModel.ignoreUpdateVersion(ver) },
+            onToggleAutoCheck = { enabled -> workspaceViewModel.setAutoCheckUpdates(enabled) },
+            onToggleMirror = { enabled -> workspaceViewModel.setUseMirrorAcceleration(enabled) },
+            onSaveMirrorPrefix = { prefix -> workspaceViewModel.setMirrorPrefix(prefix) }
+        )
+    }
+
+    if (showInstallPermDialogForPath != null) {
+        AlertDialog(
+            onDismissRequest = { showInstallPermDialogForPath = null },
+            title = { Text("需要安装应用权限") },
+            text = {
+                Text("请开启「允许来自此来源的安装」权限，开启后将自动调起系统安装器完成覆盖升级，本地账本数据会完整保留。")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showInstallPermDialogForPath = null
+                        runCatching {
+                            installPermLauncher.launch(workspaceViewModel.buildInstallPermissionIntent())
+                        }.onFailure {
+                            workspaceViewModel.notifyUser("无法打开系统权限设置，请到系统设置中开启安装权限")
+                        }
+                    }
+                ) {
+                    Text("去开启")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        pendingInstallPath = null
+                        showInstallPermDialogForPath = null
+                    }
+                ) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun UpdateAvailableBanner(
+    versionName: String,
+    onViewUpdate: () -> Unit,
+    onDismissForSession: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.inverseSurface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.SystemUpdate,
+                contentDescription = null,
+                tint = SecondaryTeal,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "发现新版本 v$versionName",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.inverseOnSurface
+                )
+                Text(
+                    text = "查看更新说明并一键升级",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.8f)
+                )
+            }
+            TextButton(onClick = onDismissForSession) {
+                Text("稍后", color = MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.75f))
+            }
+            Button(
+                onClick = onViewUpdate,
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text("更新")
+            }
+        }
+    }
 }
 
 @Composable
@@ -874,6 +1080,7 @@ private fun FiveSlotBottomDock(
     activeTab: Int,
     isQuickAddOpen: Boolean,
     tutorialStep: Int?,
+    hasSettingsBadge: Boolean = false,
     onSelectTab: (Int) -> Unit,
     onQuickAddClick: () -> Unit
 ) {
@@ -976,6 +1183,7 @@ private fun FiveSlotBottomDock(
                     selected = activeTab == MainTab.SETTINGS,
                     highlighted = false,
                     pulseAlpha = 0f,
+                    showBadgeDot = hasSettingsBadge,
                     onClick = { onSelectTab(MainTab.SETTINGS) },
                     modifier = Modifier.weight(1f)
                 )
@@ -991,6 +1199,7 @@ private fun DockTabItem(
     selected: Boolean,
     highlighted: Boolean,
     pulseAlpha: Float,
+    showBadgeDot: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1015,12 +1224,22 @@ private fun DockTabItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = contentColor,
-            modifier = Modifier.size(22.dp)
-        )
+        Box(contentAlignment = Alignment.TopEnd) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = contentColor,
+                modifier = Modifier.size(22.dp)
+            )
+            if (showBadgeDot) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(ArrearsRed)
+                )
+            }
+        }
         Spacer(modifier = Modifier.height(3.dp))
         Text(
             text = label,

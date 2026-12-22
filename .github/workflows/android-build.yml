@@ -1,11 +1,20 @@
 name: Android Build APK
 
+permissions:
+  contents: write
+
 on:
   push:
     branches: [ main ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+    inputs:
+      force_release:
+        description: 'Force update Release even if version tag already exists'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   build:
@@ -68,6 +77,93 @@ jobs:
           test -n "$EXPECTED_SHA"
           test "$DEBUG_SHA" = "$EXPECTED_SHA"
           test "$RELEASE_SHA" = "$EXPECTED_SHA"
+
+      - name: Publish GitHub Release
+        if: ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && env.ANDROID_KEYSTORE_PATH != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_RELEASE: ${{ github.event.inputs.force_release || 'false' }}
+        run: |
+          python3 - <<'PY' > release_env.sh
+          import re
+          gradle = open("app/build.gradle.kts", encoding="utf-8").read()
+          vc = re.search(r"versionCode\s*=\s*(\d+)", gradle)
+          vn = re.search(r'versionName\s*=\s*"([^"]+)"', gradle)
+          if not vc or not vn:
+              raise SystemExit("Failed to parse versionCode/versionName from app/build.gradle.kts")
+          print(f'VERSION_CODE={vc.group(1)}')
+          print(f'VERSION_NAME={vn.group(1)}')
+          PY
+          source release_env.sh
+          TAG="v${VERSION_NAME}"
+          RELEASE_EXISTS=false
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            RELEASE_EXISTS=true
+          fi
+          if [ "$RELEASE_EXISTS" = "true" ] && [ "$FORCE_RELEASE" != "true" ]; then
+            echo "Release $TAG already exists; skip publishing (bump versionName in app/build.gradle.kts for a new release)."
+            exit 0
+          fi
+
+          RAW_RELEASE_APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          ASSET_NAME="MemberManage-v${VERSION_NAME}-release.apk"
+          cp "$RAW_RELEASE_APK" "$ASSET_NAME"
+          APK_SIZE=$(stat -c%s "$ASSET_NAME")
+          APK_SHA256=$(sha256sum "$ASSET_NAME" | awk '{print $1}')
+          PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          export VERSION_CODE VERSION_NAME TAG ASSET_NAME APK_SIZE APK_SHA256 PUBLISHED_AT
+          export REPO_FULL="${{ github.repository }}"
+
+          python3 - <<'PY'
+          import json, os, re
+
+          version_name = os.environ["VERSION_NAME"]
+          version_code = int(os.environ["VERSION_CODE"])
+          tag = os.environ["TAG"]
+          asset_name = os.environ["ASSET_NAME"]
+          apk_size = int(os.environ["APK_SIZE"])
+          apk_sha256 = os.environ["APK_SHA256"]
+          published_at = os.environ["PUBLISHED_AT"]
+          repo = os.environ["REPO_FULL"]
+
+          notes = ""
+          if os.path.exists("CHANGELOG.md"):
+              text = open("CHANGELOG.md", encoding="utf-8").read()
+              pattern = rf"(?ms)^##\s+v?{re.escape(version_name)}\s*\n(.*?)(?=^##\s+|\Z)"
+              m = re.search(pattern, text)
+              if m:
+                  notes = m.group(1).strip()
+
+          if not notes:
+              notes = f"版本 {tag} 构建发布"
+
+          with open("notes.md", "w", encoding="utf-8") as f:
+              f.write(notes + "\n")
+
+          manifest = {
+              "tagName": tag,
+              "versionCode": version_code,
+              "versionName": version_name,
+              "title": f"MemberManage {tag}",
+              "publishedAt": published_at,
+              "releaseNotes": notes,
+              "apkFileName": asset_name,
+              "apkSize": apk_size,
+              "apkSha256": apk_sha256,
+              "downloadUrl": f"https://github.com/{repo}/releases/download/{tag}/{asset_name}"
+          }
+          with open("latest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          PY
+
+          if [ "$RELEASE_EXISTS" = "true" ]; then
+            gh release edit "$TAG" --title "MemberManage $TAG" --notes-file notes.md
+            gh release upload "$TAG" "$ASSET_NAME" "latest.json" --clobber
+          else
+            gh release create "$TAG" "$ASSET_NAME" "latest.json" --target "${{ github.sha }}" --title "MemberManage $TAG" --notes-file notes.md
+          fi
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4

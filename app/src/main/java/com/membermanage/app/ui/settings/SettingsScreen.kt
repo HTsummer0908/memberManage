@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
@@ -26,6 +28,7 @@ import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -34,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -57,8 +61,10 @@ import com.membermanage.app.data.local.entity.AccountEntity
 import com.membermanage.app.data.local.entity.BillingConfigWithRules
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
 import com.membermanage.app.data.local.entity.GameTagEntity
+import com.membermanage.app.domain.update.AppUpdateInfo
 import com.membermanage.app.ui.components.LedgerCard
 import com.membermanage.app.ui.theme.ArrearsRed
+import com.membermanage.app.ui.theme.SecondaryTeal
 import com.membermanage.app.util.Formatters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -72,9 +78,13 @@ fun SettingsScreen(
     billingConfigs: List<BillingConfigWithRules>,
     customerSources: List<CustomerSourceEntity>,
     gameTags: List<GameTagEntity>,
+    currentVersionName: String,
+    availableUpdate: AppUpdateInfo?,
+    hasUpdateBadge: Boolean,
     onNavigateToBillingConfigs: () -> Unit,
     onNavigateToCustomerSources: () -> Unit,
     onNavigateToGameTags: () -> Unit,
+    onCheckUpdate: () -> Unit,
     onStartTutorial: () -> Unit,
     onUpdateDisplayName: (String) -> Unit,
     onChangePassword: (oldPwd: String, newPwd: String) -> Unit,
@@ -252,6 +262,20 @@ fun SettingsScreen(
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         SettingsActionRow(
+                            icon = Icons.Default.SystemUpdate,
+                            title = "检查更新",
+                            subtitle = if (availableUpdate != null && availableUpdate.hasNewVersion) {
+                                "当前 v$currentVersionName · 发现新版本 v${availableUpdate.versionName}"
+                            } else {
+                                "当前版本 v$currentVersionName · GitHub Release"
+                            },
+                            badgeText = if (hasUpdateBadge && availableUpdate != null) {
+                                "v${availableUpdate.versionName}"
+                            } else null,
+                            onClick = onCheckUpdate
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        SettingsActionRow(
                             icon = Icons.AutoMirrored.Filled.ExitToApp,
                             title = "切换 / 退出账号",
                             subtitle = "",
@@ -403,6 +427,7 @@ private fun SettingsActionRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
+    badgeText: String? = null,
     tint: Color = MaterialTheme.colorScheme.onSurface,
     onClick: () -> Unit
 ) {
@@ -430,6 +455,22 @@ private fun SettingsActionRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+        if (!badgeText.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = SecondaryTeal.copy(alpha = 0.14f)
+            ) {
+                Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SecondaryTeal
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(6.dp))
         }
         Icon(
             imageVector = Icons.Default.ChevronRight,

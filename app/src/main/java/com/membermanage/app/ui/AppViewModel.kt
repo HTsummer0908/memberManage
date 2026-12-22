@@ -6,6 +6,14 @@ import androidx.lifecycle.viewModelScope
 import com.membermanage.app.AppContainer
 import com.membermanage.app.data.backup.BackupPreviewInfo
 import com.membermanage.app.data.local.entity.AccountEntity
+import com.membermanage.app.domain.update.AppUpdateInfo
+import com.membermanage.app.domain.update.UpdateDownloadState
+import com.membermanage.app.domain.update.UpdatePreferencesState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import java.io.File
 import com.membermanage.app.data.local.entity.BillingConfigWithRules
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
 import com.membermanage.app.data.local.entity.CustomerType
@@ -102,6 +110,41 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
     val completedTutorialAccountIds: StateFlow<Set<Long>> =
         container.sessionPreferences.completedTutorialAccountIds
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val currentVersionName: String
+        get() = container.appUpdateManager.currentVersionName
+
+    val updatePreferences: StateFlow<UpdatePreferencesState> =
+        container.sessionPreferences.updatePreferences
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UpdatePreferencesState())
+
+    private val _availableUpdate = MutableStateFlow<AppUpdateInfo?>(null)
+    val availableUpdate: StateFlow<AppUpdateInfo?> = _availableUpdate
+
+    val hasPendingUpdateBadge: StateFlow<Boolean> =
+        combine(_availableUpdate, updatePreferences) { update, prefs ->
+            update != null &&
+                update.hasNewVersion &&
+                !update.versionName.equals(prefs.ignoredVersion, ignoreCase = true)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    private val _lastCheckedUpdate = MutableStateFlow<AppUpdateInfo?>(null)
+    val lastCheckedUpdate: StateFlow<AppUpdateInfo?> = _lastCheckedUpdate
+
+    private val _showUpdateDialog = MutableStateFlow(false)
+    val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog
+
+    private val _isCheckingUpdate = MutableStateFlow(false)
+    val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate
+
+    private val _updateCheckError = MutableStateFlow<String?>(null)
+    val updateCheckError: StateFlow<String?> = _updateCheckError
+
+    private val _downloadState = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
+    val downloadState: StateFlow<UpdateDownloadState> = _downloadState
+
+    private var downloadJob: Job? = null
+    private var silentCheckRanInProcess = false
 
     private val _tutorialStep = MutableStateFlow<Int?>(null)
     val tutorialStep: StateFlow<Int?> = _tutorialStep
@@ -512,6 +555,159 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
     fun notifyUser(message: String) {
         _toastEvents.tryEmit(message)
     }
+
+    fun maybeRunSilentUpdateCheck() {
+        if (silentCheckRanInProcess) return
+        silentCheckRanInProcess = true
+        viewModelScope.launch {
+            container.appUpdateManager.cleanupCache()
+            val prefs = container.sessionPreferences.updatePreferences.first()
+            if (!prefs.autoCheckEnabled) return@launch
+            val now = System.currentTimeMillis()
+            val dayMs = 24L * 60L * 60L * 1000L
+            if (prefs.lastSilentCheckAt > 0L && now - prefs.lastSilentCheckAt < dayMs) {
+                return@launch
+            }
+            container.appUpdateManager.checkForUpdate(
+                useMirror = prefs.useMirror,
+                mirrorPrefix = prefs.mirrorPrefix
+            ).onSuccess { info ->
+                container.sessionPreferences.setLastSilentCheckAt(System.currentTimeMillis())
+                _lastCheckedUpdate.value = info
+                if (info.hasNewVersion) {
+                    _availableUpdate.value = info
+                }
+            }
+        }
+    }
+
+    fun openAvailableUpdateDialog() {
+        _lastCheckedUpdate.value = _availableUpdate.value ?: _lastCheckedUpdate.value
+        _updateCheckError.value = null
+        _showUpdateDialog.value = true
+    }
+
+    fun checkUpdateManually(overrideUseMirror: Boolean? = null) {
+        if (_isCheckingUpdate.value) return
+        _showUpdateDialog.value = true
+        _updateCheckError.value = null
+        _isCheckingUpdate.value = true
+        viewModelScope.launch {
+            try {
+                if (overrideUseMirror != null) {
+                    container.sessionPreferences.setUseMirrorAcceleration(overrideUseMirror)
+                }
+                val prefs = container.sessionPreferences.updatePreferences.first()
+                val effectiveMirror = overrideUseMirror ?: prefs.useMirror
+                container.appUpdateManager.checkForUpdate(
+                    useMirror = effectiveMirror,
+                    mirrorPrefix = prefs.mirrorPrefix
+                ).onSuccess { info ->
+                    container.sessionPreferences.setLastSilentCheckAt(System.currentTimeMillis())
+                    _lastCheckedUpdate.value = info
+                    if (info.hasNewVersion) {
+                        _availableUpdate.value = info
+                    } else {
+                        _availableUpdate.value = null
+                    }
+                }.onFailure { err ->
+                    _updateCheckError.value = err.message ?: "无法获取 GitHub Release 信息"
+                }
+            } finally {
+                _isCheckingUpdate.value = false
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _showUpdateDialog.value = false
+    }
+
+    fun startUpdateDownload(overrideUseMirror: Boolean? = null) {
+        val target = _lastCheckedUpdate.value ?: _availableUpdate.value ?: return
+        if (_downloadState.value is UpdateDownloadState.Downloading) return
+        downloadJob?.cancel()
+        _downloadState.value = UpdateDownloadState.Downloading(0L, target.apkSizeBytes)
+        downloadJob = viewModelScope.launch {
+            if (overrideUseMirror != null) {
+                container.sessionPreferences.setUseMirrorAcceleration(overrideUseMirror)
+            }
+            val prefs = container.sessionPreferences.updatePreferences.first()
+            val effectiveMirror = overrideUseMirror ?: prefs.useMirror
+            val result = container.appUpdateManager.downloadApk(
+                update = target,
+                useMirror = effectiveMirror,
+                mirrorPrefix = prefs.mirrorPrefix,
+                onProgress = { downloaded, total ->
+                    if (_downloadState.value is UpdateDownloadState.Downloading) {
+                        _downloadState.value = UpdateDownloadState.Downloading(downloaded, total)
+                    }
+                }
+            )
+            result.onSuccess { file ->
+                _downloadState.value = UpdateDownloadState.ReadyToInstall(file.absolutePath)
+            }.onFailure { err ->
+                if (err is CancellationException || err is InterruptedException) {
+                    _downloadState.value = UpdateDownloadState.Idle
+                } else {
+                    _downloadState.value = UpdateDownloadState.Error(
+                        message = err.message ?: "下载失败",
+                        canRetryWithMirror = !effectiveMirror
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        downloadJob?.cancel()
+        downloadJob = null
+        _downloadState.value = UpdateDownloadState.Idle
+        container.appUpdateManager.cleanupCache()
+    }
+
+    fun resetDownloadStateAfterInstallLaunch() {
+        _downloadState.value = UpdateDownloadState.Idle
+    }
+
+    fun ignoreUpdateVersion(versionName: String) {
+        viewModelScope.launch {
+            container.sessionPreferences.setIgnoredUpdateVersion(versionName)
+            _showUpdateDialog.value = false
+            _toastEvents.emit("已忽略 v$versionName 的提示，仍可在配置页手动检查")
+        }
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        viewModelScope.launch {
+            container.sessionPreferences.setAutoCheckUpdates(enabled)
+        }
+    }
+
+    fun setUseMirrorAcceleration(enabled: Boolean) {
+        viewModelScope.launch {
+            container.sessionPreferences.setUseMirrorAcceleration(enabled)
+        }
+    }
+
+    fun setMirrorPrefix(prefix: String) {
+        viewModelScope.launch {
+            container.sessionPreferences.setMirrorPrefix(prefix)
+        }
+    }
+
+    fun canInstallPackages(): Boolean = container.appUpdateManager.canInstallPackages()
+
+    fun buildInstallIntent(file: File) = container.appUpdateManager.buildInstallIntent(file)
+
+    fun buildInstallPermissionIntent() = container.appUpdateManager.buildInstallPermissionIntent()
+
+    fun buildOpenBrowserIntent(url: String? = null) =
+        if (url.isNullOrBlank()) {
+            container.appUpdateManager.buildOpenBrowserIntent()
+        } else {
+            container.appUpdateManager.buildOpenBrowserIntent(url)
+        }
 
     fun startTutorial() {
         val accountId = currentAccountId.value ?: return

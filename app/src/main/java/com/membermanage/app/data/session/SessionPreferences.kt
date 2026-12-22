@@ -3,10 +3,14 @@ package com.membermanage.app.data.session
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.membermanage.app.domain.update.MirrorUrlHelper
+import com.membermanage.app.domain.update.UpdatePreferencesState
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -17,6 +21,11 @@ class SessionPreferences(private val context: Context) {
     private val keyTutorialCompletedAccounts = stringSetPreferencesKey("tutorial_completed_accounts")
     private val keyPendingTutorialMemberId = longPreferencesKey("pending_tutorial_member_id")
     private val keyPendingTutorialAccountId = longPreferencesKey("pending_tutorial_account_id")
+    private val keyAutoCheckUpdates = booleanPreferencesKey("update_auto_check")
+    private val keyUseUpdateMirror = booleanPreferencesKey("update_use_mirror")
+    private val keyUpdateMirrorPrefix = stringPreferencesKey("update_mirror_prefix")
+    private val keyIgnoredUpdateVersion = stringPreferencesKey("update_ignored_version")
+    private val keyLastSilentCheckAt = longPreferencesKey("update_last_silent_check_at")
 
     val currentAccountId: Flow<Long?> = context.dataStore.data.map { prefs ->
         val id = prefs[keyAccountId]
@@ -34,6 +43,16 @@ class SessionPreferences(private val context: Context) {
         val accId = prefs[keyPendingTutorialAccountId]
         val memId = prefs[keyPendingTutorialMemberId]
         if (accId != null && accId > 0L && memId != null && memId > 0L) accId to memId else null
+    }
+
+    val updatePreferences: Flow<UpdatePreferencesState> = context.dataStore.data.map { prefs ->
+        UpdatePreferencesState(
+            autoCheckEnabled = prefs[keyAutoCheckUpdates] ?: true,
+            useMirror = prefs[keyUseUpdateMirror] ?: false,
+            mirrorPrefix = prefs[keyUpdateMirrorPrefix] ?: MirrorUrlHelper.DEFAULT_MIRROR_PREFIX,
+            ignoredVersion = prefs[keyIgnoredUpdateVersion] ?: "",
+            lastSilentCheckAt = prefs[keyLastSilentCheckAt] ?: 0L
+        )
     }
 
     suspend fun setCurrentAccountId(accountId: Long?) {
@@ -63,6 +82,36 @@ class SessionPreferences(private val context: Context) {
                 prefs.remove(keyPendingTutorialAccountId)
                 prefs.remove(keyPendingTutorialMemberId)
             }
+        }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[keyAutoCheckUpdates] = enabled
+        }
+    }
+
+    suspend fun setUseMirrorAcceleration(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[keyUseUpdateMirror] = enabled
+        }
+    }
+
+    suspend fun setMirrorPrefix(prefix: String) {
+        context.dataStore.edit { prefs ->
+            prefs[keyUpdateMirrorPrefix] = prefix.trim()
+        }
+    }
+
+    suspend fun setIgnoredUpdateVersion(versionName: String) {
+        context.dataStore.edit { prefs ->
+            prefs[keyIgnoredUpdateVersion] = versionName.trim()
+        }
+    }
+
+    suspend fun setLastSilentCheckAt(timestampMillis: Long) {
+        context.dataStore.edit { prefs ->
+            prefs[keyLastSilentCheckAt] = timestampMillis
         }
     }
 }

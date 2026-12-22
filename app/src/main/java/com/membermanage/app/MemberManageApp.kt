@@ -10,6 +10,7 @@ import com.membermanage.app.data.repository.GameTagRepository
 import com.membermanage.app.data.repository.MemberRepository
 import com.membermanage.app.data.repository.TransactionRepository
 import com.membermanage.app.data.session.SessionPreferences
+import com.membermanage.app.data.update.AppUpdateManager
 
 class AppContainer(application: Application) {
     val database: AppDatabase = AppDatabase.create(application)
@@ -21,6 +22,7 @@ class AppContainer(application: Application) {
     val billingRepository: BillingRepository = BillingRepository(database)
     val transactionRepository: TransactionRepository = TransactionRepository(database)
     val backupManager: BackupManager = BackupManager(database)
+    val appUpdateManager: AppUpdateManager = AppUpdateManager(application)
 }
 
 class MemberManageApp : Application() {
