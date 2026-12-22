@@ -14,6 +14,16 @@ object TransactionType {
     const val MANUAL_CONSUME = "MANUAL_CONSUME"
 }
 
+object CustomerType {
+    const val MEMBER = "MEMBER"
+    const val WALK_IN = "WALK_IN"
+}
+
+object PaymentMode {
+    const val BALANCE = "BALANCE"
+    const val DIRECT_PAY = "DIRECT_PAY"
+}
+
 @Entity(
     tableName = "accounts",
     indices = [Index(value = ["username"], unique = true)]
@@ -45,6 +55,8 @@ data class MemberEntity(
     val name: String,
     val phone: String = "",
     val source: String = "",
+    @ColumnInfo(name = "customer_type") val customerType: String = CustomerType.MEMBER,
+    @ColumnInfo(name = "favorite_game") val favoriteGame: String = "",
     val note: String = "",
     @ColumnInfo(name = "balance_cents") val balanceCents: Long = 0L,
     @ColumnInfo(name = "total_recharge_cents") val totalRechargeCents: Long = 0L,
@@ -136,6 +148,7 @@ data class TransactionEntity(
     @ColumnInfo(name = "account_id") val accountId: Long,
     @ColumnInfo(name = "member_id") val memberId: Long,
     val type: String,
+    @ColumnInfo(name = "payment_mode") val paymentMode: String = PaymentMode.BALANCE,
     @ColumnInfo(name = "amount_cents") val amountCents: Long,
     @ColumnInfo(name = "gift_cents") val giftCents: Long = 0L,
     @ColumnInfo(name = "balance_after_cents") val balanceAfterCents: Long,
@@ -164,6 +177,25 @@ data class TransactionEntity(
     indices = [Index(value = ["account_id"])]
 )
 data class CustomerSourceEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    @ColumnInfo(name = "account_id") val accountId: Long,
+    val name: String,
+    @ColumnInfo(name = "sort_order") val sortOrder: Int = 0
+)
+
+@Entity(
+    tableName = "game_tags",
+    foreignKeys = [
+        ForeignKey(
+            entity = AccountEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["account_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["account_id"])]
+)
+data class GameTagEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     @ColumnInfo(name = "account_id") val accountId: Long,
     val name: String,

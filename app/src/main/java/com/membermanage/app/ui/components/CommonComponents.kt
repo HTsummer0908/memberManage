@@ -52,12 +52,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.membermanage.app.data.local.entity.PaymentMode
 import com.membermanage.app.data.local.entity.TransactionType
 import com.membermanage.app.data.local.entity.TransactionWithMember
 import com.membermanage.app.domain.billing.BillingSegment
 import com.membermanage.app.ui.theme.ArrearsRed
 import com.membermanage.app.ui.theme.ExpenseOrange
 import com.membermanage.app.ui.theme.IncomeGreen
+import com.membermanage.app.ui.theme.SecondaryTeal
 import com.membermanage.app.util.Formatters
 import kotlinx.serialization.json.Json
 import java.time.Instant
@@ -268,11 +270,19 @@ fun TransactionCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "余 ${Formatters.formatCents(tx.balanceAfterCents)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (tx.balanceAfterCents < 0) ArrearsRed else MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (tx.paymentMode == PaymentMode.DIRECT_PAY && tx.type != TransactionType.RECHARGE) {
+                    StatusPill(
+                        text = "现结",
+                        containerColor = SecondaryTeal.copy(alpha = 0.14f),
+                        contentColor = SecondaryTeal
+                    )
+                } else {
+                    Text(
+                        text = "余 ${Formatters.formatCents(tx.balanceAfterCents)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (tx.balanceAfterCents < 0) ArrearsRed else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             if (expanded) {
@@ -420,39 +430,17 @@ fun SimpleDatePickerDialog(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SimpleTimePickerDialog(
     initialTime: LocalTime,
     onDismiss: () -> Unit,
     onConfirm: (LocalTime) -> Unit
 ) {
-    val state = rememberTimePickerState(
-        initialHour = initialTime.hour,
-        initialMinute = initialTime.minute,
-        is24Hour = true
-    )
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("选择时间") },
-        text = {
-            TimePicker(state = state)
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    onConfirm(LocalTime.of(state.hour, state.minute))
-                }
-            ) {
-                Text("确定")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消")
-            }
-        }
+    WheelTimePickerDialog(
+        initialTime = initialTime,
+        title = "选择时间",
+        onDismiss = onDismiss,
+        onConfirm = onConfirm
     )
 }
 

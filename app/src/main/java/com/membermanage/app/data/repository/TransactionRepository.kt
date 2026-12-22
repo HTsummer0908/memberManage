@@ -2,6 +2,10 @@ package com.membermanage.app.data.repository
 
 import androidx.room.withTransaction
 import com.membermanage.app.data.local.AppDatabase
+import com.membermanage.app.data.local.entity.CustomerType
+import com.membermanage.app.data.local.entity.GameTagEntity
+import com.membermanage.app.data.local.entity.MemberEntity
+import com.membermanage.app.data.local.entity.PaymentMode
 import com.membermanage.app.data.local.entity.TransactionEntity
 import com.membermanage.app.data.local.entity.TransactionType
 import com.membermanage.app.data.local.entity.TransactionWithMember
@@ -13,6 +17,7 @@ import kotlinx.serialization.json.Json
 class TransactionRepository(private val db: AppDatabase) {
     private val memberDao = db.memberDao()
     private val txDao = db.transactionDao()
+    private val gameTagDao = db.gameTagDao()
     private val json = Json { ignoreUnknownKeys = true }
 
     fun observeAllTransactions(accountId: Long): Flow<List<TransactionWithMember>> =
@@ -52,6 +57,7 @@ class TransactionRepository(private val db: AppDatabase) {
                         accountId = accountId,
                         memberId = memberId,
                         type = TransactionType.RECHARGE,
+                        paymentMode = PaymentMode.BALANCE,
                         amountCents = amountCents,
                         giftCents = giftCents,
                         balanceAfterCents = newBalance,
@@ -71,6 +77,7 @@ class TransactionRepository(private val db: AppDatabase) {
         endTimeMillis: Long,
         billingResult: BillingResult,
         finalAmountCents: Long,
+        paymentMode: String = PaymentMode.BALANCE,
         note: String = ""
     ): Result<Long> {
         if (endTimeMillis <= startTimeMillis) {
@@ -83,42 +90,147 @@ class TransactionRepository(private val db: AppDatabase) {
             db.withTransaction {
                 val member = memberDao.getMember(accountId, memberId)
                     ?: throw IllegalArgumentException("成员不存在")
-                val now = System.currentTimeMillis()
-                val newBalance = member.balanceCents - finalAmountCents
-                memberDao.update(
-                    member.copy(
-                        balanceCents = newBalance,
-                        totalConsumeCents = member.totalConsumeCents + finalAmountCents,
-                        totalPlayMinutes = member.totalPlayMinutes + billingResult.actualMinutes,
-                        updatedAt = now
-                    )
-                )
-                txDao.insert(
-                    TransactionEntity(
-                        accountId = accountId,
-                        memberId = memberId,
-                        type = TransactionType.PLAY_CONSUME,
-                        amountCents = finalAmountCents,
-                        balanceAfterCents = newBalance,
-                        configName = configName,
-                        startTimeMillis = startTimeMillis,
-                        endTimeMillis = endTimeMillis,
-                        durationMinutes = billingResult.actualMinutes,
-                        billedMinutes = billingResult.billedMinutes,
-                        calculatedCents = billingResult.totalCents,
-                        feeBreakdownJson = json.encodeToString(billingResult.segments),
-                        note = note.trim(),
-                        createdAt = now
-                    )
+                insertPlayConsumeLocked(
+                    accountId = accountId,
+                    member = member,
+                    configName = configName,
+                    startTimeMillis = startTimeMillis,
+                    endTimeMillis = endTimeMillis,
+                    billingResult = billingResult,
+                    finalAmountCents = finalAmountCents,
+                    paymentMode = paymentMode,
+                    note = note
                 )
             }
         }
+    }
+
+    suspend fun createWalkInAndRecordPlayConsume(
+        accountId: Long,
+        name: String,
+        phone: String,
+        source: String,
+        favoriteGame: String,
+        memberNote: String,
+        configName: String,
+        startTimeMillis: Long,
+        endTimeMillis: Long,
+        billingResult: BillingResult,
+        finalAmountCents: Long,
+        paymentMode: String = PaymentMode.DIRECT_PAY,
+        txNote: String = ""
+    ): Result<Long> {
+        val trimmedName = name.trim()
+        if (trimmedName.isEmpty()) {
+            return Result.failure(IllegalArgumentException("临时客名称不能为空"))
+        }
+        if (endTimeMillis <= startTimeMillis) {
+            return Result.failure(IllegalArgumentException("结束时间必须晚于开始时间"))
+        }
+        if (finalAmountCents < 0L) {
+            return Result.failure(IllegalArgumentException("消费金额不能为负数"))
+        }
+        val trimmedGame = favoriteGame.trim()
+        return runCatching {
+            db.withTransaction {
+                val now = System.currentTimeMillis()
+                if (trimmedGame.isNotBlank()) {
+                    val existingTags = gameTagDao.getGameTagsOnce(accountId)
+                    if (existingTags.none { it.name.equals(trimmedGame, ignoreCase = true) }) {
+                        val nextOrder = (existingTags.maxOfOrNull { it.sortOrder } ?: -1) + 1
+                        gameTagDao.insert(
+                            GameTagEntity(
+                                accountId = accountId,
+                                name = trimmedGame,
+                                sortOrder = nextOrder
+                            )
+                        )
+                    }
+                }
+                val newMember = MemberEntity(
+                    accountId = accountId,
+                    name = trimmedName,
+                    phone = phone.trim(),
+                    source = source.trim(),
+                    customerType = CustomerType.WALK_IN,
+                    favoriteGame = trimmedGame,
+                    note = memberNote.trim(),
+                    balanceCents = 0L,
+                    totalRechargeCents = 0L,
+                    totalConsumeCents = 0L,
+                    totalPlayMinutes = 0,
+                    isArchived = false,
+                    createdAt = now,
+                    updatedAt = now
+                )
+                val newId = memberDao.insert(newMember)
+                val insertedMember = newMember.copy(id = newId)
+                insertPlayConsumeLocked(
+                    accountId = accountId,
+                    member = insertedMember,
+                    configName = configName,
+                    startTimeMillis = startTimeMillis,
+                    endTimeMillis = endTimeMillis,
+                    billingResult = billingResult,
+                    finalAmountCents = finalAmountCents,
+                    paymentMode = paymentMode,
+                    note = txNote
+                )
+            }
+        }
+    }
+
+    private suspend fun insertPlayConsumeLocked(
+        accountId: Long,
+        member: MemberEntity,
+        configName: String,
+        startTimeMillis: Long,
+        endTimeMillis: Long,
+        billingResult: BillingResult,
+        finalAmountCents: Long,
+        paymentMode: String,
+        note: String
+    ): Long {
+        val now = System.currentTimeMillis()
+        val newBalance = if (paymentMode == PaymentMode.DIRECT_PAY) {
+            member.balanceCents
+        } else {
+            member.balanceCents - finalAmountCents
+        }
+        memberDao.update(
+            member.copy(
+                balanceCents = newBalance,
+                totalConsumeCents = member.totalConsumeCents + finalAmountCents,
+                totalPlayMinutes = member.totalPlayMinutes + billingResult.actualMinutes,
+                updatedAt = now
+            )
+        )
+        return txDao.insert(
+            TransactionEntity(
+                accountId = accountId,
+                memberId = member.id,
+                type = TransactionType.PLAY_CONSUME,
+                paymentMode = paymentMode,
+                amountCents = finalAmountCents,
+                balanceAfterCents = newBalance,
+                configName = configName,
+                startTimeMillis = startTimeMillis,
+                endTimeMillis = endTimeMillis,
+                durationMinutes = billingResult.actualMinutes,
+                billedMinutes = billingResult.billedMinutes,
+                calculatedCents = billingResult.totalCents,
+                feeBreakdownJson = json.encodeToString(billingResult.segments),
+                note = note.trim(),
+                createdAt = now
+            )
+        )
     }
 
     suspend fun recordManualConsume(
         accountId: Long,
         memberId: Long,
         amountCents: Long,
+        paymentMode: String = PaymentMode.BALANCE,
         note: String = ""
     ): Result<Long> {
         if (amountCents <= 0L) {
@@ -129,7 +241,11 @@ class TransactionRepository(private val db: AppDatabase) {
                 val member = memberDao.getMember(accountId, memberId)
                     ?: throw IllegalArgumentException("成员不存在")
                 val now = System.currentTimeMillis()
-                val newBalance = member.balanceCents - amountCents
+                val newBalance = if (paymentMode == PaymentMode.DIRECT_PAY) {
+                    member.balanceCents
+                } else {
+                    member.balanceCents - amountCents
+                }
                 memberDao.update(
                     member.copy(
                         balanceCents = newBalance,
@@ -142,6 +258,7 @@ class TransactionRepository(private val db: AppDatabase) {
                         accountId = accountId,
                         memberId = memberId,
                         type = TransactionType.MANUAL_CONSUME,
+                        paymentMode = paymentMode,
                         amountCents = amountCents,
                         balanceAfterCents = newBalance,
                         calculatedCents = amountCents,
@@ -172,12 +289,19 @@ class TransactionRepository(private val db: AppDatabase) {
                         updatedAt = now
                     )
 
-                    TransactionType.PLAY_CONSUME, TransactionType.MANUAL_CONSUME -> member.copy(
-                        balanceCents = member.balanceCents + tx.amountCents,
-                        totalConsumeCents = (member.totalConsumeCents - tx.amountCents).coerceAtLeast(0L),
-                        totalPlayMinutes = (member.totalPlayMinutes - tx.durationMinutes).coerceAtLeast(0),
-                        updatedAt = now
-                    )
+                    TransactionType.PLAY_CONSUME, TransactionType.MANUAL_CONSUME -> {
+                        val restoredBalance = if (tx.paymentMode == PaymentMode.DIRECT_PAY) {
+                            member.balanceCents
+                        } else {
+                            member.balanceCents + tx.amountCents
+                        }
+                        member.copy(
+                            balanceCents = restoredBalance,
+                            totalConsumeCents = (member.totalConsumeCents - tx.amountCents).coerceAtLeast(0L),
+                            totalPlayMinutes = (member.totalPlayMinutes - tx.durationMinutes).coerceAtLeast(0),
+                            updatedAt = now
+                        )
+                    }
 
                     else -> throw IllegalArgumentException("未知交易类型")
                 }

@@ -10,6 +10,7 @@ import com.membermanage.app.data.local.entity.AccountEntity
 import com.membermanage.app.data.local.entity.BillingConfigEntity
 import com.membermanage.app.data.local.entity.BillingConfigWithRules
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
+import com.membermanage.app.data.local.entity.GameTagEntity
 import com.membermanage.app.data.local.entity.MemberEntity
 import com.membermanage.app.data.local.entity.PriceRuleEntity
 import com.membermanage.app.data.local.entity.TransactionEntity
@@ -65,6 +66,9 @@ interface MemberDao {
 
     @Query("UPDATE members SET source = :newName WHERE account_id = :accountId AND source = :oldName")
     suspend fun renameMemberSource(accountId: Long, oldName: String, newName: String)
+
+    @Query("UPDATE members SET favorite_game = :newName WHERE account_id = :accountId AND favorite_game = :oldName")
+    suspend fun renameMemberFavoriteGame(accountId: Long, oldName: String, newName: String)
 }
 
 @Dao
@@ -88,6 +92,30 @@ interface CustomerSourceDao {
     suspend fun deleteById(accountId: Long, sourceId: Long)
 
     @Query("DELETE FROM customer_sources WHERE account_id = :accountId")
+    suspend fun deleteAllForAccount(accountId: Long)
+}
+
+@Dao
+interface GameTagDao {
+    @Query("SELECT * FROM game_tags WHERE account_id = :accountId ORDER BY sort_order ASC, id ASC")
+    fun observeGameTags(accountId: Long): Flow<List<GameTagEntity>>
+
+    @Query("SELECT * FROM game_tags WHERE account_id = :accountId ORDER BY sort_order ASC, id ASC")
+    suspend fun getGameTagsOnce(accountId: Long): List<GameTagEntity>
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(tag: GameTagEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAll(tags: List<GameTagEntity>)
+
+    @Update
+    suspend fun update(tag: GameTagEntity)
+
+    @Query("DELETE FROM game_tags WHERE id = :tagId AND account_id = :accountId")
+    suspend fun deleteById(accountId: Long, tagId: Long)
+
+    @Query("DELETE FROM game_tags WHERE account_id = :accountId")
     suspend fun deleteAllForAccount(accountId: Long)
 }
 

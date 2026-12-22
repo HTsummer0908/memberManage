@@ -7,7 +7,10 @@ import com.membermanage.app.AppContainer
 import com.membermanage.app.data.local.entity.AccountEntity
 import com.membermanage.app.data.local.entity.BillingConfigWithRules
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
+import com.membermanage.app.data.local.entity.CustomerType
+import com.membermanage.app.data.local.entity.GameTagEntity
 import com.membermanage.app.data.local.entity.MemberEntity
+import com.membermanage.app.data.local.entity.PaymentMode
 import com.membermanage.app.data.local.entity.TransactionWithMember
 import com.membermanage.app.data.repository.RuleDraft
 import com.membermanage.app.domain.billing.BillingResult
@@ -17,8 +20,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -76,6 +79,12 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val gameTags: StateFlow<List<GameTagEntity>> = currentAccountId
+        .flatMapLatest { id ->
+            if (id == null) flowOf(emptyList()) else container.gameTagRepository.observeGameTags(id)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val billingConfigs: StateFlow<List<BillingConfigWithRules>> = currentAccountId
         .flatMapLatest { id ->
             if (id == null) flowOf(emptyList()) else container.billingRepository.observeConfigs(id)
@@ -128,11 +137,22 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         note: String,
         initialBalanceCents: Long,
         source: String = "",
+        customerType: String = CustomerType.MEMBER,
+        favoriteGame: String = "",
         onSuccess: (Long) -> Unit = {}
     ) {
         val accountId = requireAccountId() ?: return
         viewModelScope.launch {
-            container.memberRepository.addMember(accountId, name, phone, note, initialBalanceCents, source)
+            container.memberRepository.addMember(
+                accountId = accountId,
+                name = name,
+                phone = phone,
+                note = note,
+                initialBalanceCents = initialBalanceCents,
+                source = source,
+                customerType = customerType,
+                favoriteGame = favoriteGame
+            )
                 .onSuccess { newId ->
                     _toastEvents.emit("已添加「${name.trim()}」")
                     onSuccess(newId)
@@ -147,16 +167,36 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         phone: String,
         note: String,
         source: String = "",
+        favoriteGame: String = "",
+        customerType: String? = null,
         onSuccess: () -> Unit = {}
     ) {
         val accountId = requireAccountId() ?: return
         viewModelScope.launch {
-            container.memberRepository.updateMemberInfo(accountId, memberId, name, phone, note, source)
+            container.memberRepository.updateMemberInfo(
+                accountId = accountId,
+                memberId = memberId,
+                name = name,
+                phone = phone,
+                note = note,
+                source = source,
+                favoriteGame = favoriteGame,
+                customerType = customerType
+            )
                 .onSuccess {
-                    _toastEvents.emit("已更新成员信息")
+                    _toastEvents.emit("已更新客户信息")
                     onSuccess()
                 }
                 .onFailure { _toastEvents.emit(it.message ?: "更新失败") }
+        }
+    }
+
+    fun promoteToMember(memberId: Long) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.memberRepository.promoteToMember(accountId, memberId)
+                .onSuccess { _toastEvents.emit("已转为正式会员") }
+                .onFailure { _toastEvents.emit(it.message ?: "操作失败") }
         }
     }
 
@@ -187,11 +227,38 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun addGameTag(name: String) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.gameTagRepository.addGameTag(accountId, name)
+                .onSuccess { _toastEvents.emit("已添加游戏「${name.trim()}」") }
+                .onFailure { _toastEvents.emit(it.message ?: "添加失败") }
+        }
+    }
+
+    fun renameGameTag(tagId: Long, newName: String) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.gameTagRepository.renameGameTag(accountId, tagId, newName)
+                .onSuccess { _toastEvents.emit("已更新游戏标签") }
+                .onFailure { _toastEvents.emit(it.message ?: "修改失败") }
+        }
+    }
+
+    fun deleteGameTag(tagId: Long) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.gameTagRepository.deleteGameTag(accountId, tagId)
+                .onSuccess { _toastEvents.emit("已删除游戏标签") }
+                .onFailure { _toastEvents.emit(it.message ?: "删除失败") }
+        }
+    }
+
     fun setMemberArchived(memberId: Long, archived: Boolean) {
         val accountId = requireAccountId() ?: return
         viewModelScope.launch {
             container.memberRepository.setArchived(accountId, memberId, archived)
-                .onSuccess { _toastEvents.emit(if (archived) "已归档成员" else "已恢复成员") }
+                .onSuccess { _toastEvents.emit(if (archived) "已归档" else "已恢复") }
                 .onFailure { _toastEvents.emit(it.message ?: "操作失败") }
         }
     }
@@ -227,6 +294,7 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         endTimeMillis: Long,
         billingResult: BillingResult,
         finalAmountCents: Long,
+        paymentMode: String = PaymentMode.BALANCE,
         note: String,
         onSuccess: () -> Unit = {}
     ) {
@@ -243,6 +311,7 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
                     endTimeMillis = endTimeMillis,
                     billingResult = billingResult,
                     finalAmountCents = finalAmountCents,
+                    paymentMode = paymentMode,
                     note = note
                 )
                     .onSuccess {
@@ -256,9 +325,56 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun createWalkInAndRecordPlayConsume(
+        name: String,
+        phone: String,
+        source: String,
+        favoriteGame: String,
+        memberNote: String,
+        configName: String,
+        startTimeMillis: Long,
+        endTimeMillis: Long,
+        billingResult: BillingResult,
+        finalAmountCents: Long,
+        paymentMode: String = PaymentMode.DIRECT_PAY,
+        txNote: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        val accountId = requireAccountId() ?: return
+        if (_isSubmitting.value) return
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            try {
+                container.transactionRepository.createWalkInAndRecordPlayConsume(
+                    accountId = accountId,
+                    name = name,
+                    phone = phone,
+                    source = source,
+                    favoriteGame = favoriteGame,
+                    memberNote = memberNote,
+                    configName = configName,
+                    startTimeMillis = startTimeMillis,
+                    endTimeMillis = endTimeMillis,
+                    billingResult = billingResult,
+                    finalAmountCents = finalAmountCents,
+                    paymentMode = paymentMode,
+                    txNote = txNote
+                )
+                    .onSuccess {
+                        _toastEvents.emit("临时客游玩已记账")
+                        onSuccess()
+                    }
+                    .onFailure { _toastEvents.emit(it.message ?: "记账失败") }
+            } finally {
+                _isSubmitting.value = false
+            }
+        }
+    }
+
     fun recordManualConsume(
         memberId: Long,
         amountCents: Long,
+        paymentMode: String = PaymentMode.BALANCE,
         note: String,
         onSuccess: () -> Unit = {}
     ) {
@@ -267,7 +383,13 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             _isSubmitting.value = true
             try {
-                container.transactionRepository.recordManualConsume(accountId, memberId, amountCents, note)
+                container.transactionRepository.recordManualConsume(
+                    accountId = accountId,
+                    memberId = memberId,
+                    amountCents = amountCents,
+                    paymentMode = paymentMode,
+                    note = note
+                )
                     .onSuccess {
                         _toastEvents.emit("消费已记账")
                         onSuccess()
@@ -283,7 +405,7 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         val accountId = requireAccountId() ?: return
         viewModelScope.launch {
             container.transactionRepository.voidTransaction(accountId, txId)
-                .onSuccess { _toastEvents.emit("已撤销该笔记录并回退余额") }
+                .onSuccess { _toastEvents.emit("已撤销该笔记录并同步更新统计") }
                 .onFailure { _toastEvents.emit(it.message ?: "撤销失败") }
         }
     }
@@ -397,7 +519,9 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
                 phone = "",
                 note = "教程演示（完成后自动删除）",
                 initialBalanceCents = 10000L,
-                source = "闲鱼"
+                source = "闲鱼",
+                customerType = CustomerType.MEMBER,
+                favoriteGame = "桌游"
             )
             res.onSuccess { memberId ->
                 _tutorialMemberId.value = memberId

@@ -4,7 +4,10 @@ import androidx.room.withTransaction
 import com.membermanage.app.data.local.AppDatabase
 import com.membermanage.app.data.local.entity.BillingConfigEntity
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
+import com.membermanage.app.data.local.entity.CustomerType
+import com.membermanage.app.data.local.entity.GameTagEntity
 import com.membermanage.app.data.local.entity.MemberEntity
+import com.membermanage.app.data.local.entity.PaymentMode
 import com.membermanage.app.data.local.entity.PriceRuleEntity
 import com.membermanage.app.data.local.entity.TransactionEntity
 import kotlinx.serialization.Serializable
@@ -18,15 +21,22 @@ data class BackupCustomerSource(
 )
 
 @Serializable
+data class BackupGameTag(
+    val name: String,
+    val sortOrder: Int = 0
+)
+
+@Serializable
 data class AccountBackupPayload(
-    val schemaVersion: Int = 2,
+    val schemaVersion: Int = 3,
     val exportedAt: Long,
     val accountUsername: String,
     val accountDisplayName: String,
     val members: List<BackupMember>,
     val billingConfigs: List<BackupBillingConfig>,
     val transactions: List<BackupTransaction>,
-    val customerSources: List<BackupCustomerSource> = emptyList()
+    val customerSources: List<BackupCustomerSource> = emptyList(),
+    val gameTags: List<BackupGameTag> = emptyList()
 )
 
 @Serializable
@@ -35,6 +45,8 @@ data class BackupMember(
     val name: String,
     val phone: String = "",
     val source: String = "",
+    val customerType: String = CustomerType.MEMBER,
+    val favoriteGame: String = "",
     val note: String = "",
     val balanceCents: Long,
     val totalRechargeCents: Long,
@@ -69,6 +81,7 @@ data class BackupPriceRule(
 data class BackupTransaction(
     val originalMemberId: Long,
     val type: String,
+    val paymentMode: String = PaymentMode.BALANCE,
     val amountCents: Long,
     val giftCents: Long = 0L,
     val balanceAfterCents: Long,
@@ -99,6 +112,7 @@ class BackupManager(private val db: AppDatabase) {
             val configs = db.billingDao().getConfigsWithRulesOnce(accountId)
             val transactions = db.transactionDao().getTransactionsOnce(accountId)
             val sources = db.customerSourceDao().getSourcesOnce(accountId)
+            val gameTags = db.gameTagDao().getGameTagsOnce(accountId)
 
             val payload = AccountBackupPayload(
                 exportedAt = System.currentTimeMillis(),
@@ -110,6 +124,8 @@ class BackupManager(private val db: AppDatabase) {
                         name = it.name,
                         phone = it.phone,
                         source = it.source,
+                        customerType = it.customerType,
+                        favoriteGame = it.favoriteGame,
                         note = it.note,
                         balanceCents = it.balanceCents,
                         totalRechargeCents = it.totalRechargeCents,
@@ -143,6 +159,7 @@ class BackupManager(private val db: AppDatabase) {
                     BackupTransaction(
                         originalMemberId = t.memberId,
                         type = t.type,
+                        paymentMode = t.paymentMode,
                         amountCents = t.amountCents,
                         giftCents = t.giftCents,
                         balanceAfterCents = t.balanceAfterCents,
@@ -160,6 +177,9 @@ class BackupManager(private val db: AppDatabase) {
                 },
                 customerSources = sources.map { s ->
                     BackupCustomerSource(name = s.name, sortOrder = s.sortOrder)
+                },
+                gameTags = gameTags.map { g ->
+                    BackupGameTag(name = g.name, sortOrder = g.sortOrder)
                 }
             )
             json.encodeToString(payload)
@@ -169,7 +189,7 @@ class BackupManager(private val db: AppDatabase) {
     suspend fun importAccountJson(accountId: Long, rawJson: String): Result<String> {
         return runCatching {
             val payload = json.decodeFromString<AccountBackupPayload>(rawJson)
-            if (payload.schemaVersion > 2) {
+            if (payload.schemaVersion > 3) {
                 throw IllegalArgumentException("备份文件版本过高，请升级应用后导入")
             }
 
@@ -178,12 +198,14 @@ class BackupManager(private val db: AppDatabase) {
                 val memberDao = db.memberDao()
                 val billingDao = db.billingDao()
                 val sourceDao = db.customerSourceDao()
+                val gameTagDao = db.gameTagDao()
 
                 // Clear current account data before restoring
                 txDao.deleteAllForAccount(accountId)
                 memberDao.deleteAllForAccount(accountId)
                 billingDao.deleteAllConfigsForAccount(accountId)
                 sourceDao.deleteAllForAccount(accountId)
+                gameTagDao.deleteAllForAccount(accountId)
 
                 val sourceEntities = if (payload.customerSources.isEmpty()) {
                     listOf(
@@ -197,6 +219,22 @@ class BackupManager(private val db: AppDatabase) {
                 }
                 sourceDao.insertAll(sourceEntities)
 
+                val tagEntities = if (payload.gameTags.isEmpty()) {
+                    val fromMembers = payload.members
+                        .map { it.favoriteGame.trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                    val base = listOf("桌游", "Switch", "麻将", "剧本杀")
+                    (base + fromMembers).distinct().mapIndexed { idx, g ->
+                        GameTagEntity(accountId = accountId, name = g, sortOrder = idx)
+                    }
+                } else {
+                    payload.gameTags.mapIndexed { idx, g ->
+                        GameTagEntity(accountId = accountId, name = g.name, sortOrder = idx)
+                    }
+                }
+                gameTagDao.insertAll(tagEntities)
+
                 val memberIdMap = mutableMapOf<Long, Long>()
                 for (m in payload.members) {
                     val newMemberId = memberDao.insert(
@@ -205,6 +243,8 @@ class BackupManager(private val db: AppDatabase) {
                             name = m.name,
                             phone = m.phone,
                             source = m.source,
+                            customerType = m.customerType,
+                            favoriteGame = m.favoriteGame,
                             note = m.note,
                             balanceCents = m.balanceCents,
                             totalRechargeCents = m.totalRechargeCents,
@@ -270,6 +310,7 @@ class BackupManager(private val db: AppDatabase) {
                             accountId = accountId,
                             memberId = mappedMemberId,
                             type = t.type,
+                            paymentMode = t.paymentMode,
                             amountCents = t.amountCents,
                             giftCents = t.giftCents,
                             balanceAfterCents = t.balanceAfterCents,
@@ -287,7 +328,7 @@ class BackupManager(private val db: AppDatabase) {
                     )
                     restoredTxCount++
                 }
-                "导入成功：${payload.members.size} 位成员，${payload.billingConfigs.size} 套计费方案，$restoredTxCount 条流水"
+                "导入成功：${payload.members.size} 位客户，${payload.billingConfigs.size} 套计费方案，$restoredTxCount 条流水"
             }
         }
     }

@@ -2,14 +2,15 @@ package com.membermanage.app.ui.auth
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -43,8 +44,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.membermanage.app.data.local.entity.AccountEntity
+import com.membermanage.app.ui.components.SegmentedPillBar
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AuthScreen(
     existingAccounts: List<AccountEntity>,
@@ -107,26 +108,15 @@ fun AuthScreen(
                 elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    TabRow(selectedTabIndex = selectedTab) {
-                        Tab(
-                            selected = selectedTab == 0,
-                            onClick = {
-                                userInteracted = true
-                                selectedTab = 0
-                                onClearError()
-                            },
-                            text = { Text("登录已有账号") }
-                        )
-                        Tab(
-                            selected = selectedTab == 1,
-                            onClick = {
-                                userInteracted = true
-                                selectedTab = 1
-                                onClearError()
-                            },
-                            text = { Text("创建新账号") }
-                        )
-                    }
+                    SegmentedPillBar(
+                        options = listOf("登录已有账号", "创建新账号"),
+                        selectedIndex = selectedTab,
+                        onSelect = { idx ->
+                            userInteracted = true
+                            selectedTab = idx
+                            onClearError()
+                        }
+                    )
 
                     Spacer(modifier = Modifier.height(16.dp))
 
@@ -137,11 +127,10 @@ fun AuthScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(modifier = Modifier.height(6.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            existingAccounts.forEach { acc ->
+                            items(existingAccounts, key = { it.id }) { acc ->
                                 FilterChip(
                                     selected = loginUsername == acc.username,
                                     onClick = {

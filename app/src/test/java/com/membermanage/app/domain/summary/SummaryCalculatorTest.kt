@@ -1,6 +1,8 @@
 package com.membermanage.app.domain.summary
 
+import com.membermanage.app.data.local.entity.CustomerType
 import com.membermanage.app.data.local.entity.MemberEntity
+import com.membermanage.app.data.local.entity.PaymentMode
 import com.membermanage.app.data.local.entity.TransactionEntity
 import com.membermanage.app.data.local.entity.TransactionType
 import com.membermanage.app.data.local.entity.TransactionWithMember
@@ -222,5 +224,109 @@ class SummaryCalculatorTest {
         assertEquals(1, sources.first { it.sourceName == "闲鱼" }.memberCount)
         assertEquals(1, sources.first { it.sourceName == "小红书" }.memberCount)
         assertEquals(1, sources.first { it.sourceName == "未填写" }.memberCount)
+    }
+
+    @Test
+    fun `repeat customer, game breakdown, and direct pay cash inflow calculate accurately`() {
+        val walkInRepeat = memberB.copy(
+            id = 2L,
+            name = "闲鱼散客A",
+            source = "闲鱼",
+            customerType = CustomerType.WALK_IN,
+            favoriteGame = "桌游",
+            balanceCents = 0L,
+            totalRechargeCents = 0L,
+            totalConsumeCents = 6000L,
+            totalPlayMinutes = 120
+        )
+        val walkInOnce = MemberEntity(
+            id = 3L,
+            accountId = 1L,
+            name = "闲鱼散客B",
+            source = "闲鱼",
+            customerType = CustomerType.WALK_IN,
+            favoriteGame = "Switch",
+            totalConsumeCents = 3000L,
+            totalPlayMinutes = 60,
+            createdAt = 1000L,
+            updatedAt = 2000L
+        )
+        val formalMember = memberA.copy(
+            source = "小红书",
+            favoriteGame = "桌游"
+        )
+
+        val txs = listOf(
+            TransactionWithMember(
+                transaction = TransactionEntity(
+                    id = 10L, accountId = 1L, memberId = formalMember.id,
+                    type = TransactionType.RECHARGE, paymentMode = PaymentMode.BALANCE,
+                    amountCents = 10000L, balanceAfterCents = 10000L, createdAt = 1000L
+                ),
+                memberName = formalMember.name
+            ),
+            TransactionWithMember(
+                transaction = TransactionEntity(
+                    id = 11L, accountId = 1L, memberId = formalMember.id,
+                    type = TransactionType.PLAY_CONSUME, paymentMode = PaymentMode.BALANCE,
+                    amountCents = 5000L, balanceAfterCents = 5000L,
+                    startTimeMillis = 1500L, durationMinutes = 90, createdAt = 1500L
+                ),
+                memberName = formalMember.name
+            ),
+            TransactionWithMember(
+                transaction = TransactionEntity(
+                    id = 12L, accountId = 1L, memberId = walkInRepeat.id,
+                    type = TransactionType.PLAY_CONSUME, paymentMode = PaymentMode.DIRECT_PAY,
+                    amountCents = 3000L, balanceAfterCents = 0L,
+                    startTimeMillis = 2000L, durationMinutes = 60, createdAt = 2000L
+                ),
+                memberName = walkInRepeat.name
+            ),
+            TransactionWithMember(
+                transaction = TransactionEntity(
+                    id = 13L, accountId = 1L, memberId = walkInRepeat.id,
+                    type = TransactionType.PLAY_CONSUME, paymentMode = PaymentMode.DIRECT_PAY,
+                    amountCents = 3000L, balanceAfterCents = 0L,
+                    startTimeMillis = 3000L, durationMinutes = 60, createdAt = 3000L
+                ),
+                memberName = walkInRepeat.name
+            ),
+            TransactionWithMember(
+                transaction = TransactionEntity(
+                    id = 14L, accountId = 1L, memberId = walkInOnce.id,
+                    type = TransactionType.PLAY_CONSUME, paymentMode = PaymentMode.DIRECT_PAY,
+                    amountCents = 3000L, balanceAfterCents = 0L,
+                    startTimeMillis = 4000L, durationMinutes = 60, createdAt = 4000L
+                ),
+                memberName = walkInOnce.name
+            )
+        )
+
+        val members = listOf(formalMember, walkInRepeat, walkInOnce)
+        val repeat = SummaryCalculator.calculateRepeatCustomerSummary(members, txs)
+        assertEquals(3, repeat.totalConsumingCustomers)
+        assertEquals(1, repeat.repeatCustomers)
+        assertEquals(2, repeat.walkInCustomerCount)
+        assertEquals(1, repeat.walkInRepeatCount)
+        assertEquals(50.0, repeat.walkInRepeatRatePercent, 0.01)
+
+        val sources = SummaryCalculator.calculateSourceBreakdown(members, txs)
+        val xianyu = sources.first { it.sourceName == "闲鱼" }
+        assertEquals(2, xianyu.walkInCount)
+        assertEquals(1, xianyu.repeatCount)
+        assertEquals(50.0, xianyu.repeatRatePercent, 0.01)
+
+        val games = SummaryCalculator.calculateGameBreakdown(members, txs)
+        val boardGame = games.first { it.gameName == "桌游" }
+        assertEquals(2, boardGame.customerCount)
+        assertEquals(1, boardGame.repeatCount)
+        assertEquals(11000L, boardGame.totalConsumeCents)
+
+        val range = SummaryCalculator.calculateTimeRange(txs, 500L, 5000L)
+        assertEquals(10000L, range.rechargeCents)
+        assertEquals(9000L, range.directPayConsumeCents)
+        assertEquals(5000L, range.balanceConsumeCents)
+        assertEquals(19000L, range.cashInflowCents)
     }
 }

@@ -2,8 +2,6 @@ package com.membermanage.app.ui.members
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,7 +20,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Label
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Unarchive
+import androidx.compose.material.icons.filled.Upgrade
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -48,34 +49,53 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
+import com.membermanage.app.data.local.entity.CustomerType
+import com.membermanage.app.data.local.entity.GameTagEntity
 import com.membermanage.app.data.local.entity.MemberEntity
 import com.membermanage.app.data.local.entity.TransactionWithMember
 import com.membermanage.app.domain.summary.SummaryCalculator
 import com.membermanage.app.ui.components.LedgerCard
 import com.membermanage.app.ui.components.MetricItem
+import com.membermanage.app.ui.components.SearchableTagPickerSheet
+import com.membermanage.app.ui.components.SegmentedPillBar
+import com.membermanage.app.ui.components.SelectorTriggerRow
 import com.membermanage.app.ui.components.SimpleDatePickerDialog
 import com.membermanage.app.ui.components.StatusPill
 import com.membermanage.app.ui.components.TransactionCard
 import com.membermanage.app.ui.theme.ArrearsRed
 import com.membermanage.app.ui.theme.ExpenseOrange
 import com.membermanage.app.ui.theme.IncomeGreen
+import com.membermanage.app.ui.theme.PrimaryIndigo
+import com.membermanage.app.ui.theme.SecondaryTeal
 import com.membermanage.app.util.Formatters
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.TemporalAdjusters
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MemberDetailScreen(
     member: MemberEntity?,
     customerSources: List<CustomerSourceEntity>,
+    gameTags: List<GameTagEntity>,
+    allGameNames: List<String>,
     allTransactions: List<TransactionWithMember>,
+    consumeCount: Int,
     onBack: () -> Unit,
     onPlayConsume: (Long) -> Unit,
     onRecharge: (Long) -> Unit,
     onManualConsume: (Long) -> Unit,
-    onUpdateMember: (memberId: Long, name: String, phone: String, note: String, source: String) -> Unit,
+    onPromoteToMember: (Long) -> Unit,
+    onUpdateMember: (
+        memberId: Long,
+        name: String,
+        phone: String,
+        note: String,
+        source: String,
+        favoriteGame: String,
+        customerType: String
+    ) -> Unit,
     onSetArchived: (memberId: Long, archived: Boolean) -> Unit,
     onVoidTransaction: (Long) -> Unit
 ) {
@@ -83,7 +103,7 @@ fun MemberDetailScreen(
         Scaffold(
             topBar = {
                 TopAppBar(
-                    title = { Text("成员详情") },
+                    title = { Text("客户详情") },
                     navigationIcon = {
                         IconButton(onClick = onBack) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -93,7 +113,7 @@ fun MemberDetailScreen(
             }
         ) { padding ->
             Column(modifier = Modifier.padding(padding).padding(24.dp)) {
-                Text("未找到该成员")
+                Text("未找到该客户")
             }
         }
         return
@@ -146,21 +166,13 @@ fun MemberDetailScreen(
         }
     }
 
+    val isWalkIn = member.customerType == CustomerType.WALK_IN
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(member.name, fontWeight = FontWeight.Bold)
-                        if (member.source.isNotBlank()) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            StatusPill(
-                                text = member.source,
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
+                    Text(member.name, fontWeight = FontWeight.Bold)
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -191,6 +203,39 @@ fun MemberDetailScreen(
             item {
                 LedgerCard(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)) {
                     Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            StatusPill(
+                                text = if (isWalkIn) "临时客" else "正式会员",
+                                containerColor = if (isWalkIn) SecondaryTeal.copy(alpha = 0.16f) else MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = if (isWalkIn) SecondaryTeal else MaterialTheme.colorScheme.primary
+                            )
+                            if (consumeCount >= 2) {
+                                StatusPill(
+                                    text = "回头客 (${consumeCount}次)",
+                                    containerColor = IncomeGreen.copy(alpha = 0.16f),
+                                    contentColor = IncomeGreen
+                                )
+                            }
+                            if (member.source.isNotBlank()) {
+                                StatusPill(
+                                    text = member.source,
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    contentColor = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            if (member.favoriteGame.isNotBlank()) {
+                                StatusPill(
+                                    text = member.favoriteGame,
+                                    containerColor = PrimaryIndigo.copy(alpha = 0.14f),
+                                    contentColor = PrimaryIndigo
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
                         Text("当前余额", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
                             text = Formatters.formatCents(member.balanceCents),
@@ -233,6 +278,20 @@ fun MemberDetailScreen(
                 }
             }
 
+            if (isWalkIn && !member.isArchived) {
+                item {
+                    OutlinedButton(
+                        onClick = { onPromoteToMember(member.id) },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Upgrade, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("将此临时客转为正式会员")
+                    }
+                }
+            }
+
             if (!member.isArchived) {
                 item {
                     Row(
@@ -267,18 +326,11 @@ fun MemberDetailScreen(
             item {
                 LedgerCard {
                     Column(modifier = Modifier.padding(14.dp)) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            listOf("全部", "本月", "本周", "自定义").forEachIndexed { idx, label ->
-                                FilterChip(
-                                    selected = periodFilter == idx,
-                                    onClick = { periodFilter = idx },
-                                    label = { Text(label) }
-                                )
-                            }
-                        }
+                        SegmentedPillBar(
+                            options = listOf("全部", "本月", "本周", "自定义"),
+                            selectedIndex = periodFilter,
+                            onSelect = { periodFilter = it }
+                        )
                         if (periodFilter == 3) {
                             Spacer(modifier = Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -290,7 +342,7 @@ fun MemberDetailScreen(
                                 }
                             }
                         }
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
                         Row(Modifier.fillMaxWidth()) {
                             MetricItem(
                                 label = "充值",
@@ -402,49 +454,59 @@ fun MemberDetailScreen(
         var editPhone by remember(member.id) { mutableStateOf(member.phone) }
         var editNote by remember(member.id) { mutableStateOf(member.note) }
         var editSource by remember(member.id) { mutableStateOf(member.source) }
+        var editGame by remember(member.id) { mutableStateOf(member.favoriteGame) }
+        var editCustomerType by remember(member.id) { mutableStateOf(member.customerType) }
+        var showEditSourceSheet by remember { mutableStateOf(false) }
+        var showEditGameSheet by remember { mutableStateOf(false) }
+
+        val sourceOptions = remember(customerSources) { customerSources.map { it.name } }
+        val gameOptions = remember(gameTags, allGameNames) {
+            (gameTags.map { it.name } + allGameNames).filter { it.isNotBlank() }.distinct()
+        }
+
         AlertDialog(
             onDismissRequest = { showEditDialog = false },
-            title = { Text("编辑成员") },
+            title = { Text("编辑客户信息", fontWeight = FontWeight.Bold) },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    SegmentedPillBar(
+                        options = listOf("正式会员", "临时客"),
+                        selectedIndex = if (editCustomerType == CustomerType.WALK_IN) 1 else 0,
+                        onSelect = { idx ->
+                            editCustomerType = if (idx == 1) CustomerType.WALK_IN else CustomerType.MEMBER
+                        }
+                    )
                     OutlinedTextField(
                         value = editName,
                         onValueChange = { editName = it },
-                        label = { Text("姓名 *") },
+                        label = { Text("姓名 / 昵称 *") },
                         singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (customerSources.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "客户来源",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                customerSources.forEach { src ->
-                                    FilterChip(
-                                        selected = editSource == src.name,
-                                        onClick = {
-                                            editSource = if (editSource == src.name) "" else src.name
-                                        },
-                                        label = { Text(src.name) }
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    SelectorTriggerRow(
+                        label = "客户来源",
+                        value = editSource,
+                        placeholder = "选择来源",
+                        leadingIcon = Icons.Default.Label,
+                        onClick = { showEditSourceSheet = true }
+                    )
+                    SelectorTriggerRow(
+                        label = "最常玩的游戏",
+                        value = editGame,
+                        placeholder = "选择或输入游戏",
+                        leadingIcon = Icons.Default.SportsEsports,
+                        onClick = { showEditGameSheet = true }
+                    )
                     OutlinedTextField(
                         value = editPhone,
                         onValueChange = { editPhone = it },
                         label = { Text("手机号") },
                         singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -453,6 +515,7 @@ fun MemberDetailScreen(
                         onValueChange = { editNote = it },
                         label = { Text("备注") },
                         singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -460,7 +523,15 @@ fun MemberDetailScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        onUpdateMember(member.id, editName, editPhone, editNote, editSource)
+                        onUpdateMember(
+                            member.id,
+                            editName,
+                            editPhone,
+                            editNote,
+                            editSource,
+                            editGame,
+                            editCustomerType
+                        )
                         showEditDialog = false
                     },
                     enabled = editName.isNotBlank()
@@ -472,5 +543,30 @@ fun MemberDetailScreen(
                 TextButton(onClick = { showEditDialog = false }) { Text("取消") }
             }
         )
+
+        if (showEditSourceSheet) {
+            SearchableTagPickerSheet(
+                title = "选择客户来源",
+                options = sourceOptions,
+                selectedValue = editSource,
+                allowCustomInput = true,
+                clearLabel = "不填来源",
+                onSelect = { editSource = it },
+                onDismiss = { showEditSourceSheet = false }
+            )
+        }
+
+        if (showEditGameSheet) {
+            SearchableTagPickerSheet(
+                title = "最常玩的游戏",
+                options = gameOptions,
+                selectedValue = editGame,
+                placeholder = "搜索或输入新游戏",
+                allowCustomInput = true,
+                clearLabel = "暂不设置",
+                onSelect = { editGame = it },
+                onDismiss = { showEditGameSheet = false }
+            )
+        }
     }
 }

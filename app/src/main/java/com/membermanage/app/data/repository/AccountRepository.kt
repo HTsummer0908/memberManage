@@ -5,6 +5,7 @@ import com.membermanage.app.data.local.AppDatabase
 import com.membermanage.app.data.local.entity.AccountEntity
 import com.membermanage.app.data.local.entity.BillingConfigEntity
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
+import com.membermanage.app.data.local.entity.GameTagEntity
 import com.membermanage.app.data.local.entity.PriceRuleEntity
 import com.membermanage.app.data.session.SessionPreferences
 import kotlinx.coroutines.flow.Flow
@@ -20,6 +21,7 @@ class AccountRepository(
     private val accountDao = db.accountDao()
     private val billingDao = db.billingDao()
     private val customerSourceDao = db.customerSourceDao()
+    private val gameTagDao = db.gameTagDao()
 
     val currentAccountId: Flow<Long?> = sessionPreferences.currentAccountId
 
@@ -97,6 +99,14 @@ class AccountRepository(
                     listOf(
                         CustomerSourceEntity(accountId = id, name = "闲鱼", sortOrder = 0),
                         CustomerSourceEntity(accountId = id, name = "小红书", sortOrder = 1)
+                    )
+                )
+                gameTagDao.insertAll(
+                    listOf(
+                        GameTagEntity(accountId = id, name = "桌游", sortOrder = 0),
+                        GameTagEntity(accountId = id, name = "Switch", sortOrder = 1),
+                        GameTagEntity(accountId = id, name = "麻将", sortOrder = 2),
+                        GameTagEntity(accountId = id, name = "剧本杀", sortOrder = 3)
                     )
                 )
                 AccountEntity(

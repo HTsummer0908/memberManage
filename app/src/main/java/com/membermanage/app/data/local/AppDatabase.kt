@@ -9,11 +9,13 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.membermanage.app.data.local.dao.AccountDao
 import com.membermanage.app.data.local.dao.BillingDao
 import com.membermanage.app.data.local.dao.CustomerSourceDao
+import com.membermanage.app.data.local.dao.GameTagDao
 import com.membermanage.app.data.local.dao.MemberDao
 import com.membermanage.app.data.local.dao.TransactionDao
 import com.membermanage.app.data.local.entity.AccountEntity
 import com.membermanage.app.data.local.entity.BillingConfigEntity
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
+import com.membermanage.app.data.local.entity.GameTagEntity
 import com.membermanage.app.data.local.entity.MemberEntity
 import com.membermanage.app.data.local.entity.PriceRuleEntity
 import com.membermanage.app.data.local.entity.TransactionEntity
@@ -23,17 +25,19 @@ import com.membermanage.app.data.local.entity.TransactionEntity
         AccountEntity::class,
         MemberEntity::class,
         CustomerSourceEntity::class,
+        GameTagEntity::class,
         BillingConfigEntity::class,
         PriceRuleEntity::class,
         TransactionEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun accountDao(): AccountDao
     abstract fun memberDao(): MemberDao
     abstract fun customerSourceDao(): CustomerSourceDao
+    abstract fun gameTagDao(): GameTagDao
     abstract fun billingDao(): BillingDao
     abstract fun transactionDao(): TransactionDao
 
@@ -58,13 +62,37 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE members ADD COLUMN customer_type TEXT NOT NULL DEFAULT 'MEMBER'")
+                db.execSQL("ALTER TABLE members ADD COLUMN favorite_game TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN payment_mode TEXT NOT NULL DEFAULT 'BALANCE'")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS game_tags (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        account_id INTEGER NOT NULL,
+                        name TEXT NOT NULL,
+                        sort_order INTEGER NOT NULL,
+                        FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_game_tags_account_id ON game_tags(account_id)")
+                db.execSQL("INSERT INTO game_tags (account_id, name, sort_order) SELECT id, '桌游', 0 FROM accounts")
+                db.execSQL("INSERT INTO game_tags (account_id, name, sort_order) SELECT id, 'Switch', 1 FROM accounts")
+                db.execSQL("INSERT INTO game_tags (account_id, name, sort_order) SELECT id, '麻将', 2 FROM accounts")
+                db.execSQL("INSERT INTO game_tags (account_id, name, sort_order) SELECT id, '剧本杀', 3 FROM accounts")
+            }
+        }
+
         fun create(context: Context): AppDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 AppDatabase::class.java,
                 "member_manage.db"
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
         }
     }

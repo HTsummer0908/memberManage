@@ -2,8 +2,6 @@ package com.membermanage.app.ui.billing
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,13 +10,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -27,6 +25,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,18 +34,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.membermanage.app.data.local.entity.CustomerType
 import com.membermanage.app.data.local.entity.MemberEntity
+import com.membermanage.app.data.local.entity.PaymentMode
+import com.membermanage.app.ui.components.LedgerCard
+import com.membermanage.app.ui.components.MemberSearchPickerSheet
+import com.membermanage.app.ui.components.SegmentedPillBar
+import com.membermanage.app.ui.components.SelectorTriggerRow
 import com.membermanage.app.ui.theme.ArrearsRed
+import com.membermanage.app.ui.theme.IncomeGreen
+import com.membermanage.app.ui.theme.SecondaryTeal
 import com.membermanage.app.util.Formatters
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ManualConsumeScreen(
     members: List<MemberEntity>,
+    consumeCounts: Map<Long, Int>,
     preselectedMemberId: Long?,
     isSubmitting: Boolean = false,
     onBack: () -> Unit,
-    onConfirm: (memberId: Long, amountCents: Long, note: String) -> Unit
+    onConfirm: (memberId: Long, amountCents: Long, paymentMode: String, note: String) -> Unit
 ) {
     val activeMembers = remember(members) { members.filter { !it.isArchived } }
     var selectedMemberId by remember(preselectedMemberId, activeMembers) {
@@ -55,10 +63,20 @@ fun ManualConsumeScreen(
                 ?: activeMembers.firstOrNull()?.id
         )
     }
+    var showMemberSheet by remember { mutableStateOf(false) }
     var amountInput by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
 
     val selectedMember = activeMembers.firstOrNull { it.id == selectedMemberId }
+    var paymentMode by remember { mutableStateOf(PaymentMode.BALANCE) }
+    LaunchedEffect(selectedMember?.id) {
+        paymentMode = if (selectedMember?.customerType == CustomerType.WALK_IN) {
+            PaymentMode.DIRECT_PAY
+        } else {
+            PaymentMode.BALANCE
+        }
+    }
+
     val parsedAmountCents = Formatters.parseYuanToCents(amountInput)
     val amountCents = parsedAmountCents ?: 0L
     val isAmountInvalid = amountInput.isNotBlank() && parsedAmountCents == null
@@ -66,7 +84,7 @@ fun ManualConsumeScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("其他 / 手动消费") },
+                title = { Text("其他 / 手动消费", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -83,35 +101,54 @@ fun ManualConsumeScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text("1. 选择成员", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        Spacer(modifier = Modifier.height(8.dp))
+                LedgerCard {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("1. 选择客户", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         if (activeMembers.isEmpty()) {
-                            Text("暂无可用成员", color = ArrearsRed)
+                            Text("暂无可用客户", color = ArrearsRed)
                         } else {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                activeMembers.forEach { m ->
-                                    FilterChip(
-                                        selected = m.id == selectedMemberId,
-                                        onClick = { selectedMemberId = m.id },
-                                        label = { Text("${m.name} (${Formatters.formatCents(m.balanceCents)})") }
-                                    )
-                                }
+                            val sub = selectedMember?.let { m ->
+                                val typeText = if (m.customerType == CustomerType.WALK_IN) "临时客" else "正式会员"
+                                listOfNotNull(
+                                    typeText,
+                                    m.source.takeIf { it.isNotBlank() },
+                                    m.favoriteGame.takeIf { it.isNotBlank() }
+                                ).joinToString(" · ")
                             }
+                            SelectorTriggerRow(
+                                label = "选择客户（支持搜索）",
+                                value = selectedMember?.name ?: "",
+                                placeholder = "点击搜索选择客户",
+                                leadingIcon = Icons.Default.Person,
+                                supportingText = sub,
+                                trailingBadge = selectedMember?.let { Formatters.formatCents(it.balanceCents) },
+                                trailingBadgeColor = when {
+                                    (selectedMember?.balanceCents ?: 0L) < 0L -> ArrearsRed
+                                    (selectedMember?.balanceCents ?: 0L) > 0L -> IncomeGreen
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                onClick = { showMemberSheet = true }
+                            )
+                            SegmentedPillBar(
+                                options = listOf("扣会员余额", "当场现结"),
+                                selectedIndex = if (paymentMode == PaymentMode.DIRECT_PAY) 1 else 0,
+                                onSelect = { idx ->
+                                    paymentMode = if (idx == 1) PaymentMode.DIRECT_PAY else PaymentMode.BALANCE
+                                }
+                            )
                         }
                     }
                 }
             }
 
             item {
-                Card(modifier = Modifier.fillMaxWidth()) {
+                LedgerCard {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text("2. 消费信息", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                         OutlinedTextField(
                             value = amountInput,
                             onValueChange = { amountInput = it },
@@ -121,6 +158,7 @@ fun ManualConsumeScreen(
                                 { Text("请输入有效正数金额（最多两位小数）") }
                             } else null,
                             singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -128,21 +166,30 @@ fun ManualConsumeScreen(
                         OutlinedTextField(
                             value = note,
                             onValueChange = { note = it },
-                            label = { Text("消费说明") },
+                            label = { Text("消费说明（如饮料/包场）") },
                             singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                         if (selectedMember != null && amountCents > 0L) {
-                            val afterBalance = selectedMember.balanceCents - amountCents
                             Spacer(modifier = Modifier.height(10.dp))
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("当前余额：${Formatters.formatCents(selectedMember.balanceCents)}", style = MaterialTheme.typography.bodySmall)
+                            if (paymentMode == PaymentMode.DIRECT_PAY) {
                                 Text(
-                                    text = "扣款后余额：${Formatters.formatCents(afterBalance)}",
+                                    text = "当场现结 ${Formatters.formatCents(amountCents)}，不扣除账户余额。",
                                     style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (afterBalance < 0) ArrearsRed else MaterialTheme.colorScheme.primary
+                                    color = SecondaryTeal
                                 )
+                            } else {
+                                val afterBalance = selectedMember.balanceCents - amountCents
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("当前余额：${Formatters.formatCents(selectedMember.balanceCents)}", style = MaterialTheme.typography.bodySmall)
+                                    Text(
+                                        text = "扣款后余额：${Formatters.formatCents(afterBalance)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (afterBalance < 0) ArrearsRed else MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                         }
                     }
@@ -158,14 +205,16 @@ fun ManualConsumeScreen(
                     onClick = {
                         val member = selectedMember ?: return@Button
                         val amt = parsedAmountCents ?: return@Button
-                        onConfirm(member.id, amt, note)
+                        onConfirm(member.id, amt, paymentMode, note)
                     },
                     enabled = canSubmit,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().height(50.dp)
                 ) {
                     Text(
                         text = when {
                             isSubmitting -> "正在保存..."
+                            canSubmit && paymentMode == PaymentMode.DIRECT_PAY -> "确认现结 ${Formatters.formatCents(amountCents)}"
                             canSubmit -> "确认扣款 ${Formatters.formatCents(amountCents)}"
                             else -> "请输入有效消费金额"
                         },
@@ -174,5 +223,16 @@ fun ManualConsumeScreen(
                 }
             }
         }
+    }
+
+    if (showMemberSheet) {
+        MemberSearchPickerSheet(
+            title = "选择消费客户",
+            members = activeMembers,
+            selectedMemberId = selectedMemberId,
+            consumeCounts = consumeCounts,
+            onSelect = { m -> selectedMemberId = m.id },
+            onDismiss = { showMemberSheet = false }
+        )
     }
 }

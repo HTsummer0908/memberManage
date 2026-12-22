@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import com.membermanage.app.data.local.entity.AccountEntity
 import com.membermanage.app.data.local.entity.BillingConfigWithRules
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
+import com.membermanage.app.data.local.entity.GameTagEntity
 import com.membermanage.app.ui.components.LedgerCard
 import com.membermanage.app.ui.theme.ArrearsRed
 import com.membermanage.app.util.Formatters
@@ -68,8 +70,10 @@ fun SettingsScreen(
     account: AccountEntity?,
     billingConfigs: List<BillingConfigWithRules>,
     customerSources: List<CustomerSourceEntity>,
+    gameTags: List<GameTagEntity>,
     onNavigateToBillingConfigs: () -> Unit,
     onNavigateToCustomerSources: () -> Unit,
+    onNavigateToGameTags: () -> Unit,
     onStartTutorial: () -> Unit,
     onUpdateDisplayName: (String) -> Unit,
     onChangePassword: (oldPwd: String, newPwd: String) -> Unit,
@@ -176,6 +180,13 @@ fun SettingsScreen(
                             title = "客户来源",
                             subtitle = customerSources.joinToString(" · ") { it.name }.ifEmpty { "未配置" },
                             onClick = onNavigateToCustomerSources
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        SettingsActionRow(
+                            icon = Icons.Default.SportsEsports,
+                            title = "常玩游戏标签",
+                            subtitle = gameTags.joinToString(" · ") { it.name }.ifEmpty { "未配置" },
+                            onClick = onNavigateToGameTags
                         )
                     }
                 }

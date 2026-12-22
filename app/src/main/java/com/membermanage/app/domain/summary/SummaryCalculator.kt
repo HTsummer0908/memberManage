@@ -1,6 +1,8 @@
 package com.membermanage.app.domain.summary
 
+import com.membermanage.app.data.local.entity.CustomerType
 import com.membermanage.app.data.local.entity.MemberEntity
+import com.membermanage.app.data.local.entity.PaymentMode
 import com.membermanage.app.data.local.entity.TransactionEntity
 import com.membermanage.app.data.local.entity.TransactionType
 import com.membermanage.app.data.local.entity.TransactionWithMember
@@ -38,7 +40,38 @@ data class SourceSummary(
     val sourceName: String,
     val memberCount: Int,
     val totalConsumeCents: Long,
-    val totalBalanceCents: Long
+    val totalBalanceCents: Long,
+    val walkInCount: Int = 0,
+    val consumingCount: Int = 0,
+    val repeatCount: Int = 0,
+    val repeatRatePercent: Double = 0.0,
+    val totalPlayMinutes: Int = 0
+)
+
+data class GameSummary(
+    val gameName: String,
+    val customerCount: Int,
+    val consumingCount: Int,
+    val repeatCount: Int,
+    val repeatRatePercent: Double,
+    val totalConsumeCents: Long,
+    val totalPlayMinutes: Int
+)
+
+data class RepeatCustomerSummary(
+    val totalConsumingCustomers: Int,
+    val repeatCustomers: Int,
+    val repeatRatePercent: Double,
+    val formalMemberCount: Int,
+    val formalConsumingCount: Int,
+    val formalRepeatCount: Int,
+    val formalConsumeCents: Long,
+    val walkInCustomerCount: Int,
+    val walkInConsumingCount: Int,
+    val walkInRepeatCount: Int,
+    val walkInRepeatRatePercent: Double,
+    val walkInConsumeCents: Long,
+    val walkInPlayMinutes: Int
 )
 
 data class AllUsersSummary(
@@ -49,7 +82,9 @@ data class AllUsersSummary(
     val totalRechargeCents: Long,
     val totalConsumeCents: Long,
     val totalPlayMinutes: Int,
-    val members: List<MemberEntity>
+    val members: List<MemberEntity>,
+    val formalMembersCount: Int = members.count { it.customerType != CustomerType.WALK_IN },
+    val walkInMembersCount: Int = members.count { it.customerType == CustomerType.WALK_IN }
 )
 
 data class MemberPeriodSummary(
@@ -73,7 +108,11 @@ data class TimeRangeSummary(
     val totalConsumeCents: Long,
     val netChangeCents: Long,
     val totalPlayMinutes: Int,
-    val memberBreakdowns: List<MemberPeriodSummary>
+    val memberBreakdowns: List<MemberPeriodSummary>,
+    val directPayConsumeCents: Long = 0L,
+    val directPayCount: Int = 0,
+    val balanceConsumeCents: Long = 0L,
+    val cashInflowCents: Long = rechargeCents + directPayConsumeCents
 )
 
 data class SingleUserSummary(
@@ -98,7 +137,9 @@ object SummaryCalculator {
             totalRechargeCents = members.sumOf { it.totalRechargeCents },
             totalConsumeCents = members.sumOf { it.totalConsumeCents },
             totalPlayMinutes = members.sumOf { it.totalPlayMinutes },
-            members = members
+            members = members,
+            formalMembersCount = members.count { it.customerType != CustomerType.WALK_IN },
+            walkInMembersCount = members.count { it.customerType == CustomerType.WALK_IN }
         )
     }
 
@@ -131,6 +172,9 @@ object SummaryCalculator {
         var manualConsumeCents = 0L
         var manualConsumeCount = 0
         var totalPlayMinutes = 0
+        var directPayConsumeCents = 0L
+        var directPayCount = 0
+        var balanceConsumeCents = 0L
 
         val memberMap = linkedMapOf<Long, MutableMemberAccumulator>()
 
@@ -156,12 +200,24 @@ object SummaryCalculator {
                     totalPlayMinutes += tx.durationMinutes
                     acc.consumeCents += tx.amountCents
                     acc.playMinutes += tx.durationMinutes
+                    if (tx.paymentMode == PaymentMode.DIRECT_PAY) {
+                        directPayConsumeCents += tx.amountCents
+                        directPayCount++
+                    } else {
+                        balanceConsumeCents += tx.amountCents
+                    }
                 }
 
                 TransactionType.MANUAL_CONSUME -> {
                     manualConsumeCents += tx.amountCents
                     manualConsumeCount++
                     acc.consumeCents += tx.amountCents
+                    if (tx.paymentMode == PaymentMode.DIRECT_PAY) {
+                        directPayConsumeCents += tx.amountCents
+                        directPayCount++
+                    } else {
+                        balanceConsumeCents += tx.amountCents
+                    }
                 }
             }
         }
@@ -192,7 +248,11 @@ object SummaryCalculator {
             totalConsumeCents = totalConsumeCents,
             netChangeCents = rechargeCents - totalConsumeCents,
             totalPlayMinutes = totalPlayMinutes,
-            memberBreakdowns = breakdowns
+            memberBreakdowns = breakdowns,
+            directPayConsumeCents = directPayConsumeCents,
+            directPayCount = directPayCount,
+            balanceConsumeCents = balanceConsumeCents,
+            cashInflowCents = rechargeCents + directPayConsumeCents
         )
     }
 
@@ -350,15 +410,99 @@ object SummaryCalculator {
         )
     }
 
-    fun calculateSourceBreakdown(members: List<MemberEntity>): List<SourceSummary> {
+    fun consumeCountsByMember(transactions: List<TransactionWithMember>): Map<Long, Int> {
+        val counts = mutableMapOf<Long, Int>()
+        for (item in transactions) {
+            val tx = item.transaction
+            if (!tx.isVoided &&
+                (tx.type == TransactionType.PLAY_CONSUME || tx.type == TransactionType.MANUAL_CONSUME)
+            ) {
+                counts[tx.memberId] = (counts[tx.memberId] ?: 0) + 1
+            }
+        }
+        return counts
+    }
+
+    fun calculateRepeatCustomerSummary(
+        members: List<MemberEntity>,
+        transactions: List<TransactionWithMember>
+    ): RepeatCustomerSummary {
+        val consumeCounts = consumeCountsByMember(transactions)
+        val consumingMembers = members.filter { (consumeCounts[it.id] ?: 0) >= 1 }
+        val repeatMembers = consumingMembers.filter { (consumeCounts[it.id] ?: 0) >= 2 }
+
+        val formalList = members.filter { it.customerType != CustomerType.WALK_IN }
+        val formalConsuming = formalList.filter { (consumeCounts[it.id] ?: 0) >= 1 }
+        val formalRepeat = formalConsuming.filter { (consumeCounts[it.id] ?: 0) >= 2 }
+
+        val walkInList = members.filter { it.customerType == CustomerType.WALK_IN }
+        val walkInConsuming = walkInList.filter { (consumeCounts[it.id] ?: 0) >= 1 }
+        val walkInRepeat = walkInConsuming.filter { (consumeCounts[it.id] ?: 0) >= 2 }
+
+        return RepeatCustomerSummary(
+            totalConsumingCustomers = consumingMembers.size,
+            repeatCustomers = repeatMembers.size,
+            repeatRatePercent = if (consumingMembers.isNotEmpty()) {
+                repeatMembers.size * 100.0 / consumingMembers.size
+            } else 0.0,
+            formalMemberCount = formalList.size,
+            formalConsumingCount = formalConsuming.size,
+            formalRepeatCount = formalRepeat.size,
+            formalConsumeCents = formalList.sumOf { it.totalConsumeCents },
+            walkInCustomerCount = walkInList.size,
+            walkInConsumingCount = walkInConsuming.size,
+            walkInRepeatCount = walkInRepeat.size,
+            walkInRepeatRatePercent = if (walkInConsuming.isNotEmpty()) {
+                walkInRepeat.size * 100.0 / walkInConsuming.size
+            } else 0.0,
+            walkInConsumeCents = walkInList.sumOf { it.totalConsumeCents },
+            walkInPlayMinutes = walkInList.sumOf { it.totalPlayMinutes }
+        )
+    }
+
+    fun calculateSourceBreakdown(
+        members: List<MemberEntity>,
+        transactions: List<TransactionWithMember> = emptyList()
+    ): List<SourceSummary> {
+        val consumeCounts = consumeCountsByMember(transactions)
         return members
             .groupBy { it.source.trim().ifEmpty { "未填写" } }
             .map { (src, list) ->
+                val consuming = list.count { (consumeCounts[it.id] ?: 0) >= 1 }
+                val repeat = list.count { (consumeCounts[it.id] ?: 0) >= 2 }
                 SourceSummary(
                     sourceName = src,
                     memberCount = list.size,
                     totalConsumeCents = list.sumOf { it.totalConsumeCents },
-                    totalBalanceCents = list.sumOf { it.balanceCents }
+                    totalBalanceCents = list.sumOf { it.balanceCents },
+                    walkInCount = list.count { it.customerType == CustomerType.WALK_IN },
+                    consumingCount = consuming,
+                    repeatCount = repeat,
+                    repeatRatePercent = if (consuming > 0) repeat * 100.0 / consuming else 0.0,
+                    totalPlayMinutes = list.sumOf { it.totalPlayMinutes }
+                )
+            }
+            .sortedByDescending { it.totalConsumeCents }
+    }
+
+    fun calculateGameBreakdown(
+        members: List<MemberEntity>,
+        transactions: List<TransactionWithMember> = emptyList()
+    ): List<GameSummary> {
+        val consumeCounts = consumeCountsByMember(transactions)
+        return members
+            .groupBy { it.favoriteGame.trim().ifEmpty { "未设置" } }
+            .map { (game, list) ->
+                val consuming = list.count { (consumeCounts[it.id] ?: 0) >= 1 }
+                val repeat = list.count { (consumeCounts[it.id] ?: 0) >= 2 }
+                GameSummary(
+                    gameName = game,
+                    customerCount = list.size,
+                    consumingCount = consuming,
+                    repeatCount = repeat,
+                    repeatRatePercent = if (consuming > 0) repeat * 100.0 / consuming else 0.0,
+                    totalConsumeCents = list.sumOf { it.totalConsumeCents },
+                    totalPlayMinutes = list.sumOf { it.totalPlayMinutes }
                 )
             }
             .sortedByDescending { it.totalConsumeCents }

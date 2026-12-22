@@ -3,24 +3,22 @@ package com.membermanage.app.ui.details
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -42,13 +40,13 @@ import androidx.compose.ui.unit.dp
 import com.membermanage.app.data.local.entity.TransactionType
 import com.membermanage.app.data.local.entity.TransactionWithMember
 import com.membermanage.app.ui.components.LedgerCard
+import com.membermanage.app.ui.components.SegmentedPillBar
 import com.membermanage.app.ui.components.TransactionCard
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 
 private const val PAGE_SIZE = 20
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TransactionDetailsScreen(
     transactions: List<TransactionWithMember>,
@@ -108,6 +106,14 @@ fun TransactionDetailsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                },
+                actions = {
+                    FilterChip(
+                        selected = showVoided,
+                        onClick = { showVoided = !showVoided },
+                        label = { Text("含撤销") },
+                        modifier = Modifier.padding(end = 12.dp)
+                    )
                 }
             )
         }
@@ -117,34 +123,31 @@ fun TransactionDetailsScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },
-                    placeholder = { Text("搜成员或备注") },
+                    placeholder = { Text("搜客户姓名或备注") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (search.isNotEmpty()) {
+                            IconButton(onClick = { search = "" }) {
+                                Icon(Icons.Default.Clear, contentDescription = "清空")
+                            }
+                        }
+                    },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(modifier = Modifier.height(8.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    listOf("全部", "游玩", "消费", "充值").forEachIndexed { idx, label ->
-                        FilterChip(
-                            selected = filterTab == idx,
-                            onClick = { filterTab = idx },
-                            label = { Text(label) }
-                        )
-                    }
-                    FilterChip(
-                        selected = showVoided,
-                        onClick = { showVoided = !showVoided },
-                        label = { Text("含已撤销") }
-                    )
-                }
+                SegmentedPillBar(
+                    options = listOf("全部", "游玩", "消费", "充值"),
+                    selectedIndex = filterTab,
+                    onSelect = { filterTab = it }
+                )
             }
 
             LazyColumn(

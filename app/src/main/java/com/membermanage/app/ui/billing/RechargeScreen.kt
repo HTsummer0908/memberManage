@@ -2,8 +2,6 @@ package com.membermanage.app.ui.billing
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,13 +10,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -36,15 +34,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.membermanage.app.data.local.entity.CustomerType
 import com.membermanage.app.data.local.entity.MemberEntity
+import com.membermanage.app.ui.components.LedgerCard
+import com.membermanage.app.ui.components.MemberSearchPickerSheet
+import com.membermanage.app.ui.components.SelectorTriggerRow
 import com.membermanage.app.ui.theme.ArrearsRed
 import com.membermanage.app.ui.theme.IncomeGreen
 import com.membermanage.app.util.Formatters
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RechargeScreen(
     members: List<MemberEntity>,
+    consumeCounts: Map<Long, Int>,
     preselectedMemberId: Long?,
     isSubmitting: Boolean = false,
     onBack: () -> Unit,
@@ -57,7 +60,7 @@ fun RechargeScreen(
                 ?: activeMembers.firstOrNull()?.id
         )
     }
-    var memberSearch by remember { mutableStateOf("") }
+    var showMemberSheet by remember { mutableStateOf(false) }
     var amountInput by remember { mutableStateOf("") }
     var giftInput by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
@@ -73,7 +76,7 @@ fun RechargeScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("成员充值") },
+                title = { Text("成员充值", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -90,69 +93,79 @@ fun RechargeScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(14.dp)) {
+                LedgerCard {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Text(
-                            text = "1. 选择充值成员",
+                            text = "1. 充值成员",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
-                        Spacer(modifier = Modifier.height(8.dp))
                         if (activeMembers.isEmpty()) {
                             Text("暂无可用成员，请先新增成员。", color = ArrearsRed)
                         } else {
-                            if (activeMembers.size > 6) {
-                                OutlinedTextField(
-                                    value = memberSearch,
-                                    onValueChange = { memberSearch = it },
-                                    label = { Text("搜索成员姓名") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
+                            val sub = selectedMember?.let { m ->
+                                val typeText = if (m.customerType == CustomerType.WALK_IN) "临时客" else "正式会员"
+                                listOfNotNull(
+                                    typeText,
+                                    m.source.takeIf { it.isNotBlank() },
+                                    m.favoriteGame.takeIf { it.isNotBlank() }
+                                ).joinToString(" · ")
                             }
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                activeMembers
-                                    .filter { memberSearch.isBlank() || it.name.contains(memberSearch, ignoreCase = true) }
-                                    .forEach { m ->
-                                        FilterChip(
-                                            selected = m.id == selectedMemberId,
-                                            onClick = { selectedMemberId = m.id },
-                                            label = { Text("${m.name} (${Formatters.formatCents(m.balanceCents)})") }
-                                        )
-                                    }
-                            }
+                            SelectorTriggerRow(
+                                label = "选择成员（支持搜索）",
+                                value = selectedMember?.name ?: "",
+                                placeholder = "点击搜索选择成员",
+                                leadingIcon = Icons.Default.Person,
+                                supportingText = sub,
+                                trailingBadge = selectedMember?.let { Formatters.formatCents(it.balanceCents) },
+                                trailingBadgeColor = when {
+                                    (selectedMember?.balanceCents ?: 0L) < 0L -> ArrearsRed
+                                    (selectedMember?.balanceCents ?: 0L) > 0L -> IncomeGreen
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                onClick = { showMemberSheet = true }
+                            )
                         }
                     }
                 }
             }
 
             item {
-                Card(modifier = Modifier.fillMaxWidth()) {
+                LedgerCard {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
                             text = "2. 充值金额",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf(50, 100, 200, 300, 500, 1000).forEach { yuan ->
-                                OutlinedButton(
-                                    onClick = { amountInput = yuan.toString() },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // Clean 3x2 grid instead of awkward FlowRow wrapping
+                        val rows = listOf(listOf(50, 100, 200), listOf(300, 500, 1000))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            rows.forEach { rowAmounts ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text("¥$yuan")
+                                    rowAmounts.forEach { yuan ->
+                                        OutlinedButton(
+                                            onClick = { amountInput = yuan.toString() },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.weight(1f),
+                                            contentPadding = PaddingValues(vertical = 8.dp)
+                                        ) {
+                                            Text("¥$yuan", fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
                                 }
                             }
                         }
-                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Spacer(modifier = Modifier.height(12.dp))
                         OutlinedTextField(
                             value = amountInput,
                             onValueChange = { amountInput = it },
@@ -162,6 +175,7 @@ fun RechargeScreen(
                                 { Text("请输入有效正数金额（最多两位小数）") }
                             } else null,
                             singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -169,12 +183,13 @@ fun RechargeScreen(
                         OutlinedTextField(
                             value = giftInput,
                             onValueChange = { giftInput = it },
-                            label = { Text("赠送金额 (元)") },
+                            label = { Text("赠送金额 (元，选填)") },
                             isError = isGiftInvalid,
                             supportingText = if (isGiftInvalid) {
                                 { Text("请输入有效非负金额（最多两位小数）") }
                             } else null,
                             singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -184,6 +199,7 @@ fun RechargeScreen(
                             onValueChange = { note = it },
                             label = { Text("备注") },
                             singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -193,7 +209,7 @@ fun RechargeScreen(
             if (selectedMember != null && amountCents > 0L) {
                 item {
                     val newBalance = selectedMember.balanceCents + amountCents + giftCents
-                    Card(modifier = Modifier.fillMaxWidth()) {
+                    LedgerCard(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("充值前余额")
@@ -235,6 +251,7 @@ fun RechargeScreen(
                         onConfirm(member.id, amt, gift, note)
                     },
                     enabled = canSubmit,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().height(50.dp)
                 ) {
                     Text(
@@ -248,5 +265,16 @@ fun RechargeScreen(
                 }
             }
         }
+    }
+
+    if (showMemberSheet) {
+        MemberSearchPickerSheet(
+            title = "选择充值成员",
+            members = activeMembers,
+            selectedMemberId = selectedMemberId,
+            consumeCounts = consumeCounts,
+            onSelect = { m -> selectedMemberId = m.id },
+            onDismiss = { showMemberSheet = false }
+        )
     }
 }

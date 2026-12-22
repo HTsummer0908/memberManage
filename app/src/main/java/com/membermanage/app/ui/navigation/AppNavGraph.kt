@@ -87,6 +87,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.membermanage.app.domain.summary.SummaryCalculator
 import com.membermanage.app.ui.AuthViewModel
 import com.membermanage.app.ui.WorkspaceViewModel
 import com.membermanage.app.ui.auth.AuthScreen
@@ -101,6 +102,7 @@ import com.membermanage.app.ui.members.MembersScreen
 import com.membermanage.app.ui.settings.BillingConfigEditScreen
 import com.membermanage.app.ui.settings.BillingConfigsScreen
 import com.membermanage.app.ui.settings.CustomerSourcesScreen
+import com.membermanage.app.ui.settings.GameTagsScreen
 import com.membermanage.app.ui.settings.SettingsScreen
 import com.membermanage.app.ui.summary.SummaryScreen
 import com.membermanage.app.ui.theme.ExpenseOrange
@@ -117,6 +119,7 @@ private object Routes {
     const val BILLING_CONFIGS = "billing_configs"
     const val BILLING_CONFIG_EDIT = "billing_config_edit?configId={configId}"
     const val CUSTOMER_SOURCES = "customer_sources"
+    const val GAME_TAGS = "game_tags"
 
     fun playConsume(memberId: Long? = null) =
         if (memberId != null) "play_consume?memberId=$memberId" else "play_consume?memberId=-1"
@@ -167,8 +170,13 @@ fun MemberManageRoot(
     val account by workspaceViewModel.currentAccount.collectAsStateWithLifecycle()
     val members by workspaceViewModel.members.collectAsStateWithLifecycle()
     val customerSources by workspaceViewModel.customerSources.collectAsStateWithLifecycle()
+    val gameTags by workspaceViewModel.gameTags.collectAsStateWithLifecycle()
     val billingConfigs by workspaceViewModel.billingConfigs.collectAsStateWithLifecycle()
     val transactions by workspaceViewModel.transactions.collectAsStateWithLifecycle()
+    val consumeCounts = remember(transactions) { SummaryCalculator.consumeCountsByMember(transactions) }
+    val allGameNames = remember(members) {
+        members.map { it.favoriteGame.trim() }.filter { it.isNotBlank() }.distinct()
+    }
     val isSubmitting by workspaceViewModel.isSubmitting.collectAsStateWithLifecycle()
     val completedTutorialIds by workspaceViewModel.completedTutorialAccountIds.collectAsStateWithLifecycle()
     val tutorialStep by workspaceViewModel.tutorialStep.collectAsStateWithLifecycle()
@@ -248,6 +256,8 @@ fun MemberManageRoot(
                                     MembersScreen(
                                         members = members,
                                         customerSources = customerSources,
+                                        gameTags = gameTags,
+                                        consumeCounts = consumeCounts,
                                         onMemberClick = { memberId ->
                                             navController.navigate(Routes.memberDetail(memberId))
                                         },
@@ -257,8 +267,16 @@ fun MemberManageRoot(
                                         onQuickRecharge = { memberId ->
                                             navController.navigate(Routes.recharge(memberId))
                                         },
-                                        onAddMember = { name, phone, note, initCents, source ->
-                                            workspaceViewModel.addMember(name, phone, note, initCents, source)
+                                        onAddMember = { name, phone, note, initCents, source, customerType, favoriteGame ->
+                                            workspaceViewModel.addMember(
+                                                name = name,
+                                                phone = phone,
+                                                note = note,
+                                                initialBalanceCents = initCents,
+                                                source = source,
+                                                customerType = customerType,
+                                                favoriteGame = favoriteGame
+                                            )
                                         }
                                     )
                                 }
@@ -275,6 +293,7 @@ fun MemberManageRoot(
                                         account = account,
                                         members = members,
                                         transactions = transactions,
+                                        consumeCounts = consumeCounts,
                                         highlightTrendSwitcher = tutorialStep == 0,
                                         onTrendPeriodInteracted = {
                                             if (tutorialStep == 0) {
@@ -293,11 +312,15 @@ fun MemberManageRoot(
                                         account = account,
                                         billingConfigs = billingConfigs,
                                         customerSources = customerSources,
+                                        gameTags = gameTags,
                                         onNavigateToBillingConfigs = {
                                             navController.navigate(Routes.BILLING_CONFIGS)
                                         },
                                         onNavigateToCustomerSources = {
                                             navController.navigate(Routes.CUSTOMER_SOURCES)
+                                        },
+                                        onNavigateToGameTags = {
+                                            navController.navigate(Routes.GAME_TAGS)
                                         },
                                         onStartTutorial = {
                                             activeTab = MainTab.SUMMARY
@@ -368,13 +391,16 @@ fun MemberManageRoot(
                     val isTutorial = tutorialStep == 2
                     PlayConsumeScreen(
                         members = members,
+                        customerSources = customerSources,
+                        gameTags = gameTags,
                         billingConfigs = billingConfigs,
+                        consumeCounts = consumeCounts,
                         preselectedMemberId = argId ?: tutorialMemberId,
                         isSubmitting = isSubmitting,
                         isTutorialMode = isTutorial,
                         onSkipTutorial = { workspaceViewModel.completeOrSkipTutorial(skipped = true) },
                         onBack = { navController.popBackStack() },
-                        onConfirm = { memberId, cfgName, startMs, endMs, res, finalCents, note ->
+                        onConfirmExisting = { memberId, cfgName, startMs, endMs, res, finalCents, payMode, note ->
                             workspaceViewModel.recordPlayConsume(
                                 memberId = memberId,
                                 configName = cfgName,
@@ -382,7 +408,29 @@ fun MemberManageRoot(
                                 endTimeMillis = endMs,
                                 billingResult = res,
                                 finalAmountCents = finalCents,
+                                paymentMode = payMode,
                                 note = note
+                            ) {
+                                if (tutorialStep == 2) {
+                                    workspaceViewModel.advanceTutorialTo(3)
+                                }
+                                navController.popBackStack()
+                            }
+                        },
+                        onConfirmWalkIn = { name, phone, source, favGame, memberNote, cfgName, startMs, endMs, res, finalCents, payMode, txNote ->
+                            workspaceViewModel.createWalkInAndRecordPlayConsume(
+                                name = name,
+                                phone = phone,
+                                source = source,
+                                favoriteGame = favGame,
+                                memberNote = memberNote,
+                                configName = cfgName,
+                                startTimeMillis = startMs,
+                                endTimeMillis = endMs,
+                                billingResult = res,
+                                finalAmountCents = finalCents,
+                                paymentMode = payMode,
+                                txNote = txNote
                             ) {
                                 if (tutorialStep == 2) {
                                     workspaceViewModel.advanceTutorialTo(3)
@@ -402,6 +450,7 @@ fun MemberManageRoot(
                     val argId = entry.arguments?.getLong("memberId")?.takeIf { it > 0L }
                     RechargeScreen(
                         members = members,
+                        consumeCounts = consumeCounts,
                         preselectedMemberId = argId,
                         isSubmitting = isSubmitting,
                         onBack = { navController.popBackStack() },
@@ -422,11 +471,12 @@ fun MemberManageRoot(
                     val argId = entry.arguments?.getLong("memberId")?.takeIf { it > 0L }
                     ManualConsumeScreen(
                         members = members,
+                        consumeCounts = consumeCounts,
                         preselectedMemberId = argId,
                         isSubmitting = isSubmitting,
                         onBack = { navController.popBackStack() },
-                        onConfirm = { memberId, amountCents, note ->
-                            workspaceViewModel.recordManualConsume(memberId, amountCents, note) {
+                        onConfirm = { memberId, amountCents, payMode, note ->
+                            workspaceViewModel.recordManualConsume(memberId, amountCents, payMode, note) {
                                 navController.popBackStack()
                             }
                         }
@@ -444,13 +494,17 @@ fun MemberManageRoot(
                     MemberDetailScreen(
                         member = member,
                         customerSources = customerSources,
+                        gameTags = gameTags,
+                        allGameNames = allGameNames,
                         allTransactions = transactions,
+                        consumeCount = consumeCounts[memberId] ?: 0,
                         onBack = { navController.popBackStack() },
                         onPlayConsume = { id -> navController.navigate(Routes.playConsume(id)) },
                         onRecharge = { id -> navController.navigate(Routes.recharge(id)) },
                         onManualConsume = { id -> navController.navigate(Routes.manualConsume(id)) },
-                        onUpdateMember = { id, n, p, note, src ->
-                            workspaceViewModel.updateMemberInfo(id, n, p, note, src)
+                        onPromoteToMember = { id -> workspaceViewModel.promoteToMember(id) },
+                        onUpdateMember = { id, n, p, note, src, game, cType ->
+                            workspaceViewModel.updateMemberInfo(id, n, p, note, src, game, cType)
                         },
                         onSetArchived = { id, archived -> workspaceViewModel.setMemberArchived(id, archived) },
                         onVoidTransaction = { txId -> workspaceViewModel.voidTransaction(txId) }
@@ -509,6 +563,20 @@ fun MemberManageRoot(
                         onAddSource = { name -> workspaceViewModel.addCustomerSource(name) },
                         onRenameSource = { id, name -> workspaceViewModel.renameCustomerSource(id, name) },
                         onDeleteSource = { id -> workspaceViewModel.deleteCustomerSource(id) }
+                    )
+                }
+
+                composable(
+                    route = Routes.GAME_TAGS,
+                    enterTransition = { slideInHorizontally(tween(180)) { it / 4 } + fadeIn(tween(150)) },
+                    exitTransition = { slideOutHorizontally(tween(150)) { it / 4 } + fadeOut(tween(120)) }
+                ) {
+                    GameTagsScreen(
+                        gameTags = gameTags,
+                        onBack = { navController.popBackStack() },
+                        onAddTag = { name -> workspaceViewModel.addGameTag(name) },
+                        onRenameTag = { id, name -> workspaceViewModel.renameGameTag(id, name) },
+                        onDeleteTag = { id -> workspaceViewModel.deleteGameTag(id) }
                     )
                 }
             }
@@ -672,9 +740,19 @@ fun MemberManageRoot(
     if (showAddMemberDialog) {
         AddMemberDialog(
             customerSources = customerSources,
+            gameTags = gameTags,
+            existingGameNames = allGameNames,
             onDismiss = { showAddMemberDialog = false },
-            onConfirm = { name, phone, note, initCents, source ->
-                workspaceViewModel.addMember(name, phone, note, initCents, source)
+            onConfirm = { name, phone, note, initCents, source, customerType, favoriteGame ->
+                workspaceViewModel.addMember(
+                    name = name,
+                    phone = phone,
+                    note = note,
+                    initialBalanceCents = initCents,
+                    source = source,
+                    customerType = customerType,
+                    favoriteGame = favoriteGame
+                )
                 showAddMemberDialog = false
             }
         )
