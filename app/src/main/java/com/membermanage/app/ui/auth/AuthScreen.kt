@@ -568,7 +568,7 @@ fun AuthScreen(
 }
 
 @Composable
-private fun AuthBackupImportDialog(
+internal fun AuthBackupImportDialog(
     preview: BackupPreviewInfo,
     existingAccounts: List<AccountEntity>,
     onDismiss: () -> Unit,

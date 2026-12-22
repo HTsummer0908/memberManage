@@ -95,9 +95,11 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.membermanage.app.domain.summary.SummaryCalculator
 import com.membermanage.app.domain.update.UpdateDownloadState
+import com.membermanage.app.ui.AuthStartupState
 import com.membermanage.app.ui.AuthViewModel
 import com.membermanage.app.ui.WorkspaceViewModel
 import com.membermanage.app.ui.auth.AuthScreen
+import com.membermanage.app.ui.onboarding.WelcomeOnboardingScreen
 import com.membermanage.app.ui.billing.ManualConsumeScreen
 import com.membermanage.app.ui.billing.PlayConsumeScreen
 import com.membermanage.app.ui.billing.RechargeScreen
@@ -159,28 +161,78 @@ fun MemberManageRoot(
     authViewModel: AuthViewModel,
     workspaceViewModel: WorkspaceViewModel
 ) {
-    val currentAccountId by authViewModel.currentAccountId.collectAsStateWithLifecycle()
+    val startupState by authViewModel.startupState.collectAsStateWithLifecycle()
+    val pendingOnboardingAccount by authViewModel.pendingOnboardingAccount.collectAsStateWithLifecycle()
     val allAccounts by authViewModel.allAccounts.collectAsStateWithLifecycle()
     val authMessage by authViewModel.authMessage.collectAsStateWithLifecycle()
 
-    if (currentAccountId == null) {
-        AuthScreen(
-            existingAccounts = allAccounts,
-            errorMessage = authMessage,
-            onClearError = { authViewModel.clearMessage() },
-            onLogin = { u, p -> authViewModel.login(u, p) },
-            onRegister = { u, p, d, hint -> authViewModel.register(u, p, d, hint) },
-            onInspectBackup = { rawJson -> authViewModel.inspectBackupSummary(rawJson) },
-            onImportAsNewAccount = { rawJson, u, p, d, hint, onOk, onErr ->
-                authViewModel.importBackupAsNewAccount(rawJson, u, p, d, hint, onOk, onErr)
-            },
-            onImportIntoExistingAccount = { accId, pwd, rawJson, onOk, onErr ->
-                authViewModel.importBackupIntoExistingAccount(accId, pwd, rawJson, onOk, onErr)
-            },
-            onImportSuccessNotice = { msg -> workspaceViewModel.postEntryNotice(msg) }
-        )
+    val state = startupState
+    if (state !is AuthStartupState.SignedIn) {
+        if (pendingOnboardingAccount != null || state is AuthStartupState.Welcome) {
+            WelcomeOnboardingScreen(
+                existingAccounts = allAccounts,
+                completedAccount = pendingOnboardingAccount,
+                onSkipToAuth = { authViewModel.dismissWelcomeToAuth() },
+                onCompleteAccountCreation = { u, p, d, hint, cfg, onDone, onErr ->
+                    authViewModel.completeOnboardingAccount(
+                        username = u,
+                        password = p,
+                        displayName = d,
+                        passwordHint = hint,
+                        initialConfig = cfg,
+                        onSuccess = { onDone() },
+                        onError = onErr
+                    )
+                },
+                onEnterWorkspace = { accId, startTutorial ->
+                    authViewModel.enterWorkspaceFromOnboarding(accId, startTutorial)
+                },
+                onInspectBackup = { rawJson -> authViewModel.inspectBackupSummary(rawJson) },
+                onImportAsNewAccount = { rawJson, u, p, d, hint, onOk, onErr ->
+                    authViewModel.importBackupAsNewAccount(rawJson, u, p, d, hint, onOk, onErr)
+                },
+                onImportIntoExistingAccount = { accId, pwd, rawJson, onOk, onErr ->
+                    authViewModel.importBackupIntoExistingAccount(accId, pwd, rawJson, onOk, onErr)
+                },
+                onImportSuccessNotice = { msg -> workspaceViewModel.postEntryNotice(msg) }
+            )
+            return
+        }
+        when (state) {
+            AuthStartupState.Loading -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                )
+                return
+            }
+
+            AuthStartupState.Auth -> {
+                AuthScreen(
+                    existingAccounts = allAccounts,
+                    errorMessage = authMessage,
+                    onClearError = { authViewModel.clearMessage() },
+                    onLogin = { u, p -> authViewModel.login(u, p) },
+                    onRegister = { u, p, d, hint -> authViewModel.register(u, p, d, hint) },
+                    onInspectBackup = { rawJson -> authViewModel.inspectBackupSummary(rawJson) },
+                    onImportAsNewAccount = { rawJson, u, p, d, hint, onOk, onErr ->
+                        authViewModel.importBackupAsNewAccount(rawJson, u, p, d, hint, onOk, onErr)
+                    },
+                    onImportIntoExistingAccount = { accId, pwd, rawJson, onOk, onErr ->
+                        authViewModel.importBackupIntoExistingAccount(accId, pwd, rawJson, onOk, onErr)
+                    },
+                    onImportSuccessNotice = { msg -> workspaceViewModel.postEntryNotice(msg) }
+                )
+                return
+            }
+
+            AuthStartupState.Welcome, is AuthStartupState.SignedIn -> Unit
+        }
         return
     }
+
+    val currentAccountId = state.accountId
 
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -261,10 +313,9 @@ fun MemberManageRoot(
 
     // Auto-start interactive tutorial for newly created / empty accounts on first entry (reading real DB/prefs without stateIn race)
     LaunchedEffect(currentAccountId, account) {
-        val accId = currentAccountId ?: return@LaunchedEffect
-        if (account != null && checkedTutorialAccountId != accId) {
-            checkedTutorialAccountId = accId
-            workspaceViewModel.maybeAutoStartTutorial(accId) {
+        if (account != null && checkedTutorialAccountId != currentAccountId) {
+            checkedTutorialAccountId = currentAccountId
+            workspaceViewModel.maybeAutoStartTutorial(currentAccountId) {
                 activeTab = MainTab.SUMMARY
             }
         }

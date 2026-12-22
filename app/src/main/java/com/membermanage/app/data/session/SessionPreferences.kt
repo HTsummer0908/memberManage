@@ -18,6 +18,7 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 
 class SessionPreferences(private val context: Context) {
     private val keyAccountId = longPreferencesKey("current_account_id")
+    private val keyHasSeenWelcome = booleanPreferencesKey("has_seen_welcome")
     private val keyTutorialCompletedAccounts = stringSetPreferencesKey("tutorial_completed_accounts")
     private val keyPendingTutorialMemberId = longPreferencesKey("pending_tutorial_member_id")
     private val keyPendingTutorialAccountId = longPreferencesKey("pending_tutorial_account_id")
@@ -30,6 +31,10 @@ class SessionPreferences(private val context: Context) {
     val currentAccountId: Flow<Long?> = context.dataStore.data.map { prefs ->
         val id = prefs[keyAccountId]
         if (id != null && id > 0L) id else null
+    }
+
+    val hasSeenWelcome: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[keyHasSeenWelcome] ?: false
     }
 
     val completedTutorialAccountIds: Flow<Set<Long>> = context.dataStore.data.map { prefs ->
@@ -62,6 +67,12 @@ class SessionPreferences(private val context: Context) {
             } else {
                 prefs[keyAccountId] = accountId
             }
+        }
+    }
+
+    suspend fun markWelcomeSeen() {
+        context.dataStore.edit { prefs ->
+            prefs[keyHasSeenWelcome] = true
         }
     }
 

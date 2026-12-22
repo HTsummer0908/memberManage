@@ -24,6 +24,7 @@ import com.membermanage.app.data.local.entity.TransactionWithMember
 import com.membermanage.app.data.repository.AddonDraft
 import com.membermanage.app.data.repository.RuleDraft
 import com.membermanage.app.domain.billing.BillingResult
+import com.membermanage.app.domain.onboarding.InitialAccountConfig
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,12 +37,34 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+sealed interface AuthStartupState {
+    data object Loading : AuthStartupState
+    data object Welcome : AuthStartupState
+    data object Auth : AuthStartupState
+    data class SignedIn(val accountId: Long) : AuthStartupState
+}
+
 class AuthViewModel(private val container: AppContainer) : ViewModel() {
     val currentAccountId: StateFlow<Long?> = container.accountRepository.currentAccountId
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val allAccounts: StateFlow<List<AccountEntity>> = container.accountRepository.observeAllAccounts()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val startupState: StateFlow<AuthStartupState> = combine(
+        container.accountRepository.currentAccountId,
+        container.accountRepository.observeAllAccounts(),
+        container.sessionPreferences.hasSeenWelcome
+    ) { accountId, accounts, hasSeenWelcome ->
+        when {
+            accountId != null -> AuthStartupState.SignedIn(accountId)
+            accounts.isEmpty() && !hasSeenWelcome -> AuthStartupState.Welcome
+            else -> AuthStartupState.Auth
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AuthStartupState.Loading)
+
+    private val _pendingOnboardingAccount = MutableStateFlow<AccountEntity?>(null)
+    val pendingOnboardingAccount: StateFlow<AccountEntity?> = _pendingOnboardingAccount
 
     private val _authMessage = MutableStateFlow<String?>(null)
     val authMessage: StateFlow<String?> = _authMessage
@@ -50,10 +73,55 @@ class AuthViewModel(private val container: AppContainer) : ViewModel() {
         _authMessage.value = null
     }
 
+    fun dismissWelcomeToAuth() {
+        viewModelScope.launch {
+            container.sessionPreferences.markWelcomeSeen()
+        }
+    }
+
+    fun completeOnboardingAccount(
+        username: String,
+        password: String,
+        displayName: String,
+        passwordHint: String,
+        initialConfig: InitialAccountConfig,
+        onSuccess: (AccountEntity) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            container.accountRepository.register(
+                username = username,
+                password = password,
+                displayName = displayName,
+                passwordHint = passwordHint,
+                initialConfig = initialConfig,
+                activateSession = false
+            ).onSuccess { account ->
+                _pendingOnboardingAccount.value = account
+                container.sessionPreferences.markWelcomeSeen()
+                onSuccess(account)
+            }.onFailure { err ->
+                onError(err.message ?: "创建账号失败")
+            }
+        }
+    }
+
+    fun enterWorkspaceFromOnboarding(accountId: Long, startTutorial: Boolean) {
+        viewModelScope.launch {
+            if (!startTutorial) {
+                container.sessionPreferences.markTutorialCompleted(accountId)
+            }
+            container.accountRepository.activateAccountSession(accountId)
+            _pendingOnboardingAccount.value = null
+        }
+    }
+
     fun login(username: String, password: String) {
         viewModelScope.launch {
             val result = container.accountRepository.login(username, password)
-            result.onFailure { _authMessage.value = it.message ?: "登录失败" }
+            result.onSuccess {
+                container.sessionPreferences.markWelcomeSeen()
+            }.onFailure { _authMessage.value = it.message ?: "登录失败" }
         }
     }
 
@@ -65,7 +133,9 @@ class AuthViewModel(private val container: AppContainer) : ViewModel() {
     ) {
         viewModelScope.launch {
             val result = container.accountRepository.register(username, password, displayName, passwordHint)
-            result.onFailure { _authMessage.value = it.message ?: "注册失败" }
+            result.onSuccess {
+                container.sessionPreferences.markWelcomeSeen()
+            }.onFailure { _authMessage.value = it.message ?: "注册失败" }
         }
     }
 
@@ -90,6 +160,7 @@ class AuthViewModel(private val container: AppContainer) : ViewModel() {
                 displayName = displayName,
                 passwordHint = passwordHint
             ).onSuccess { (account, msg) ->
+                container.sessionPreferences.markWelcomeSeen()
                 container.sessionPreferences.markTutorialCompleted(account.id)
                 container.accountRepository.activateAccountSession(account.id)
                 onSuccess(msg)
@@ -114,6 +185,7 @@ class AuthViewModel(private val container: AppContainer) : ViewModel() {
                 .onSuccess { account ->
                     container.backupManager.importAccountJson(account.id, rawJson)
                         .onSuccess { msg ->
+                            container.sessionPreferences.markWelcomeSeen()
                             container.accountRepository.activateAccountSession(account.id)
                             onSuccess(msg)
                         }
@@ -820,15 +892,25 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
             if (existingPending != null) {
                 container.memberRepository.deleteMember(accountId, existingPending)
             }
+            val demoSource = container.customerSourceRepository.observeSources(accountId)
+                .firstOrNull()
+                ?.firstOrNull()
+                ?.name
+                .orEmpty()
+            val demoGame = container.gameTagRepository.observeGameTags(accountId)
+                .firstOrNull()
+                ?.firstOrNull()
+                ?.name
+                .orEmpty()
             val res = container.memberRepository.addMember(
                 accountId = accountId,
                 name = "体验客·小明",
                 phone = "",
                 note = "教程演示（完成后自动删除）",
                 initialBalanceCents = 10000L,
-                source = "闲鱼",
+                source = demoSource,
                 customerType = CustomerType.MEMBER,
-                favoriteGame = "桌游"
+                favoriteGame = demoGame
             )
             res.onSuccess { memberId ->
                 _tutorialMemberId.value = memberId

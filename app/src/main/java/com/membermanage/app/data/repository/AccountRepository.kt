@@ -9,6 +9,10 @@ import com.membermanage.app.data.local.entity.GameTagEntity
 import com.membermanage.app.data.local.entity.PriceRuleEntity
 import com.membermanage.app.data.local.entity.hasPassword
 import com.membermanage.app.data.session.SessionPreferences
+import com.membermanage.app.domain.onboarding.InitialAccountConfig
+import com.membermanage.app.domain.onboarding.InitialBillingConfig
+import com.membermanage.app.domain.onboarding.OnboardingBillingValidator
+import com.membermanage.app.domain.onboarding.OnboardingTagHelper
 import kotlinx.coroutines.flow.Flow
 import java.security.SecureRandom
 import java.util.Base64
@@ -77,12 +81,18 @@ class AccountRepository(
         username: String,
         password: String,
         displayName: String,
-        passwordHint: String = ""
+        passwordHint: String = "",
+        initialConfig: InitialAccountConfig = InitialAccountConfig.legacyDefault(),
+        activateSession: Boolean = true
     ): Result<AccountEntity> {
         val trimmedUser = username.trim()
         val trimmedDisplay = displayName.trim().ifEmpty { trimmedUser }
         if (trimmedUser.length < 2) {
             return Result.failure(IllegalArgumentException("用户名至少需要 2 个字符"))
+        }
+        val billingError = OnboardingBillingValidator.validate(initialConfig.billingConfig)
+        if (billingError != null) {
+            return Result.failure(IllegalArgumentException(billingError))
         }
         return runCatching {
             val existing = accountDao.getAccountByUsername(trimmedUser)
@@ -93,6 +103,9 @@ class AccountRepository(
             val (hash, salt) = PasswordCodec.createCredentials(password)
             val resolvedHint = PasswordCodec.resolveHint(password, passwordHint)
             val now = System.currentTimeMillis()
+            val billingCfg = initialConfig.billingConfig
+            val normalizedSources = OnboardingTagHelper.normalizeList(initialConfig.customerSources)
+            val normalizedGames = OnboardingTagHelper.normalizeList(initialConfig.gameTags)
 
             val createdAccount = db.withTransaction {
                 val id = accountDao.insert(
@@ -105,53 +118,45 @@ class AccountRepository(
                         createdAt = now
                     )
                 )
-                // Initialize a default billing scheme with 30-minute billing unit
                 val configId = billingDao.insertConfig(
                     BillingConfigEntity(
                         accountId = id,
-                        name = "日常默认方案",
-                        defaultHourlyPriceCents = 2000L,
-                        billingUnitMinutes = 30,
+                        name = billingCfg.name.trim().ifEmpty { InitialBillingConfig.DEFAULT_CONFIG_NAME },
+                        defaultHourlyPriceCents = billingCfg.defaultHourlyPriceCents,
+                        billingUnitMinutes = billingCfg.billingUnitMinutes,
                         isDefault = true,
                         createdAt = now
                     )
                 )
-                billingDao.insertRules(
-                    listOf(
-                        PriceRuleEntity(
-                            accountId = id,
-                            configId = configId,
-                            label = "日场",
-                            startMinuteOfDay = 9 * 60,
-                            endMinuteOfDay = 18 * 60,
-                            hourlyPriceCents = 2000L,
-                            sortOrder = 0
-                        ),
-                        PriceRuleEntity(
-                            accountId = id,
-                            configId = configId,
-                            label = "晚场",
-                            startMinuteOfDay = 18 * 60,
-                            endMinuteOfDay = 24 * 60,
-                            hourlyPriceCents = 3000L,
-                            sortOrder = 1
-                        )
+                if (billingCfg.rules.isNotEmpty()) {
+                    billingDao.insertRules(
+                        billingCfg.rules.mapIndexed { idx, rule ->
+                            PriceRuleEntity(
+                                accountId = id,
+                                configId = configId,
+                                label = rule.label.trim().ifEmpty { "时段${idx + 1}" },
+                                startMinuteOfDay = rule.startMinuteOfDay,
+                                endMinuteOfDay = rule.endMinuteOfDay,
+                                hourlyPriceCents = rule.hourlyPriceCents,
+                                sortOrder = idx
+                            )
+                        }
                     )
-                )
-                customerSourceDao.insertAll(
-                    listOf(
-                        CustomerSourceEntity(accountId = id, name = "闲鱼", sortOrder = 0),
-                        CustomerSourceEntity(accountId = id, name = "小红书", sortOrder = 1)
+                }
+                if (normalizedSources.isNotEmpty()) {
+                    customerSourceDao.insertAll(
+                        normalizedSources.mapIndexed { idx, name ->
+                            CustomerSourceEntity(accountId = id, name = name, sortOrder = idx)
+                        }
                     )
-                )
-                gameTagDao.insertAll(
-                    listOf(
-                        GameTagEntity(accountId = id, name = "桌游", sortOrder = 0),
-                        GameTagEntity(accountId = id, name = "Switch", sortOrder = 1),
-                        GameTagEntity(accountId = id, name = "麻将", sortOrder = 2),
-                        GameTagEntity(accountId = id, name = "剧本杀", sortOrder = 3)
+                }
+                if (normalizedGames.isNotEmpty()) {
+                    gameTagDao.insertAll(
+                        normalizedGames.mapIndexed { idx, name ->
+                            GameTagEntity(accountId = id, name = name, sortOrder = idx)
+                        }
                     )
-                )
+                }
                 AccountEntity(
                     id = id,
                     username = trimmedUser,
@@ -163,7 +168,9 @@ class AccountRepository(
                 )
             }
 
-            sessionPreferences.setCurrentAccountId(createdAccount.id)
+            if (activateSession) {
+                sessionPreferences.setCurrentAccountId(createdAccount.id)
+            }
             createdAccount
         }
     }
