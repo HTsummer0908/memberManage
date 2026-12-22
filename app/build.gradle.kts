@@ -10,6 +10,29 @@ android {
     namespace = "com.membermanage.app"
     compileSdk = 35
 
+    val fixedStoreFile = System.getenv("ANDROID_KEYSTORE_PATH")
+        ?.takeIf { it.isNotBlank() }
+        ?.let { file(it) }
+        ?.takeIf { it.exists() }
+    val fixedStorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+    val fixedKeyAlias = System.getenv("ANDROID_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+    val fixedKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+    val hasFixedSigning = fixedStoreFile != null &&
+        fixedStorePassword != null &&
+        fixedKeyAlias != null &&
+        fixedKeyPassword != null
+
+    signingConfigs {
+        if (hasFixedSigning) {
+            create("fixed") {
+                storeFile = fixedStoreFile
+                storePassword = fixedStorePassword
+                keyAlias = fixedKeyAlias
+                keyPassword = fixedKeyPassword
+            }
+        }
+    }
+
     defaultConfig {
         applicationId = "com.membermanage.app"
         minSdk = 26
@@ -21,9 +44,18 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (hasFixedSigning) {
+                signingConfig = signingConfigs.getByName("fixed")
+            }
+        }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasFixedSigning) {
+                signingConfigs.getByName("fixed")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

@@ -26,6 +26,25 @@ jobs:
         with:
           gradle-version: 8.11.1
 
+      - name: Setup Fixed Signing Keystore
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "${{ runner.temp }}/membermanage-release.jks"
+            echo "ANDROID_KEYSTORE_PATH=${{ runner.temp }}/membermanage-release.jks" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+            echo "Fixed signing keystore configured."
+          else
+            echo "Fixed signing secrets unavailable; falling back to default debug signing."
+          fi
+
       - name: Run Unit Tests
         run: gradle testDebugUnitTest --no-daemon
 
@@ -34,6 +53,21 @@ jobs:
 
       - name: Build Release APK
         run: gradle assembleRelease --no-daemon
+
+      - name: Verify APK Signing Consistency
+        if: env.ANDROID_KEYSTORE_PATH != ''
+        shell: bash
+        run: |
+          APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)
+          EXPECTED_SHA=$(keytool -list -keystore "$ANDROID_KEYSTORE_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" | grep -oE '([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}' | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          DEBUG_SHA=$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/*.apk | grep "certificate SHA-256 digest" | head -n 1 | awk '{print $NF}')
+          RELEASE_SHA=$("$APKSIGNER" verify --print-certs app/build/outputs/apk/release/*.apk | grep "certificate SHA-256 digest" | head -n 1 | awk '{print $NF}')
+          echo "Expected SHA-256: $EXPECTED_SHA"
+          echo "Debug    SHA-256: $DEBUG_SHA"
+          echo "Release  SHA-256: $RELEASE_SHA"
+          test -n "$EXPECTED_SHA"
+          test "$DEBUG_SHA" = "$EXPECTED_SHA"
+          test "$RELEASE_SHA" = "$EXPECTED_SHA"
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
