@@ -1,17 +1,21 @@
 package com.membermanage.app.domain.update
 
 import com.membermanage.app.data.update.AppUpdateClient
-import com.sun.net.httpserver.HttpServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.BufferedReader
 import java.io.File
-import java.net.InetSocketAddress
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 
 class AppUpdateClientTest {
 
@@ -87,72 +91,101 @@ class AppUpdateClientTest {
             .digest(apkBytes)
             .joinToString("") { b -> "%02x".format(Locale.ROOT, b) }
 
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        val port = server.address.port
+        val serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        val port = serverSocket.localPort
         val baseUrl = "http://127.0.0.1:$port"
         val manifestMode = AtomicReference("ok")
+        val running = AtomicBoolean(true)
 
-        server.createContext("/latest.json") { ex ->
-            when (manifestMode.get()) {
-                "404" -> {
-                    ex.sendResponseHeaders(404, -1)
-                }
-                else -> {
-                    val body = """
-                        {
-                          "tagName": "v1.4.0",
-                          "versionCode": 5,
-                          "versionName": "1.4.0",
-                          "title": "MemberManage v1.4.0",
-                          "publishedAt": "2026-12-23T08:00:00Z",
-                          "releaseNotes": "- 新增功能\n- 性能优化",
-                          "apkFileName": "MemberManage-v1.4.0-release.apk",
-                          "apkSize": ${apkBytes.size},
-                          "apkSha256": "$sha256",
-                          "downloadUrl": "$baseUrl/redirect-apk"
+        val serverThread = thread(start = true, isDaemon = true) {
+            while (running.get()) {
+                val socket = runCatching { serverSocket.accept() }.getOrNull() ?: break
+                try {
+                    socket.soTimeout = 5000
+                    val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                    val requestLine = reader.readLine() ?: ""
+                    while (true) {
+                        val header = reader.readLine() ?: break
+                        if (header.isEmpty()) break
+                    }
+                    val path = requestLine.split(" ").getOrNull(1) ?: "/"
+                    val out = socket.getOutputStream()
+
+                    fun sendResponse(status: String, contentType: String, body: ByteArray, extraHeaders: String = "") {
+                        val header = buildString {
+                            append("HTTP/1.1 $status\r\n")
+                            append("Content-Type: $contentType\r\n")
+                            append("Content-Length: ${body.size}\r\n")
+                            append("Connection: close\r\n")
+                            append(extraHeaders)
+                            append("\r\n")
                         }
-                    """.trimIndent().toByteArray(Charsets.UTF_8)
-                    ex.sendResponseHeaders(200, body.size.toLong())
-                    ex.responseBody.use { it.write(body) }
+                        out.write(header.toByteArray(Charsets.US_ASCII))
+                        if (body.isNotEmpty()) out.write(body)
+                        out.flush()
+                    }
+
+                    when (path) {
+                        "/latest.json" -> {
+                            if (manifestMode.get() == "404") {
+                                sendResponse("404 Not Found", "text/plain", ByteArray(0))
+                            } else {
+                                val jsonBody = """
+                                    {
+                                      "tagName": "v1.4.0",
+                                      "versionCode": 5,
+                                      "versionName": "1.4.0",
+                                      "title": "MemberManage v1.4.0",
+                                      "publishedAt": "2026-12-23T08:00:00Z",
+                                      "releaseNotes": "- 新增功能\n- 性能优化",
+                                      "apkFileName": "MemberManage-v1.4.0-release.apk",
+                                      "apkSize": ${apkBytes.size},
+                                      "apkSha256": "$sha256",
+                                      "downloadUrl": "$baseUrl/redirect-apk"
+                                    }
+                                """.trimIndent().toByteArray(Charsets.UTF_8)
+                                sendResponse("200 OK", "application/json; charset=utf-8", jsonBody)
+                            }
+                        }
+                        "/api-latest" -> {
+                            val apiBody = """
+                                {
+                                  "tag_name": "v1.5.0",
+                                  "name": "Fallback API Release",
+                                  "published_at": "2026-12-24T00:00:00Z",
+                                  "body": "- API 兜底命中",
+                                  "assets": [
+                                    {
+                                      "name": "MemberManage-v1.5.0-release.apk",
+                                      "size": ${apkBytes.size},
+                                      "browser_download_url": "$baseUrl/apk-binary"
+                                    }
+                                  ]
+                                }
+                            """.trimIndent().toByteArray(Charsets.UTF_8)
+                            sendResponse("200 OK", "application/json; charset=utf-8", apiBody)
+                        }
+                        "/redirect-apk" -> {
+                            sendResponse(
+                                status = "302 Found",
+                                contentType = "text/plain",
+                                body = ByteArray(0),
+                                extraHeaders = "Location: $baseUrl/apk-binary\r\n"
+                            )
+                        }
+                        "/apk-binary" -> {
+                            sendResponse("200 OK", "application/octet-stream", apkBytes)
+                        }
+                        else -> {
+                            sendResponse("404 Not Found", "text/plain", ByteArray(0))
+                        }
+                    }
+                } finally {
+                    runCatching { socket.close() }
                 }
             }
-            ex.close()
         }
 
-        server.createContext("/api-latest") { ex ->
-            val body = """
-                {
-                  "tag_name": "v1.5.0",
-                  "name": "Fallback API Release",
-                  "published_at": "2026-12-24T00:00:00Z",
-                  "body": "- API 兜底命中",
-                  "assets": [
-                    {
-                      "name": "MemberManage-v1.5.0-release.apk",
-                      "size": ${apkBytes.size},
-                      "browser_download_url": "$baseUrl/apk-binary"
-                    }
-                  ]
-                }
-            """.trimIndent().toByteArray(Charsets.UTF_8)
-            ex.sendResponseHeaders(200, body.size.toLong())
-            ex.responseBody.use { it.write(body) }
-            ex.close()
-        }
-
-        server.createContext("/redirect-apk") { ex ->
-            ex.responseHeaders.add("Location", "$baseUrl/apk-binary")
-            ex.sendResponseHeaders(302, -1)
-            ex.close()
-        }
-
-        server.createContext("/apk-binary") { ex ->
-            ex.sendResponseHeaders(200, apkBytes.size.toLong())
-            ex.responseBody.use { it.write(apkBytes) }
-            ex.close()
-        }
-
-        server.start()
         val tempDir = Files.createTempDirectory("update_test_").toFile()
         try {
             val client = AppUpdateClient(
@@ -201,7 +234,9 @@ class AppUpdateClientTest {
             assertTrue(apiFallbackUpdate.hasNewVersion)
             assertEquals("1.5.0", apiFallbackUpdate.versionName)
         } finally {
-            server.stop(0)
+            running.set(false)
+            runCatching { serverSocket.close() }
+            runCatching { serverThread.join(1000) }
             tempDir.deleteRecursively()
         }
     }
