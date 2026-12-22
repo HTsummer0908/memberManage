@@ -202,13 +202,52 @@ data class GameTagEntity(
     @ColumnInfo(name = "sort_order") val sortOrder: Int = 0
 )
 
+@Entity(
+    tableName = "billing_addons",
+    foreignKeys = [
+        ForeignKey(
+            entity = AccountEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["account_id"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = BillingConfigEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["config_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["account_id"]),
+        Index(value = ["config_id"])
+    ]
+)
+data class BillingAddonEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    @ColumnInfo(name = "account_id") val accountId: Long,
+    @ColumnInfo(name = "config_id") val configId: Long,
+    val name: String,
+    @ColumnInfo(name = "extra_hourly_price_cents") val extraHourlyPriceCents: Long,
+    @ColumnInfo(name = "has_time_range") val hasTimeRange: Boolean = false,
+    @ColumnInfo(name = "start_minute_of_day") val startMinuteOfDay: Int = 0,
+    @ColumnInfo(name = "end_minute_of_day") val endMinuteOfDay: Int = 1440,
+    @ColumnInfo(name = "default_enabled") val defaultEnabled: Boolean = false,
+    @ColumnInfo(name = "sort_order") val sortOrder: Int = 0
+)
+
 data class BillingConfigWithRules(
     @Embedded val config: BillingConfigEntity,
     @Relation(
         parentColumn = "id",
         entityColumn = "config_id"
     )
-    val rules: List<PriceRuleEntity>
+    val rules: List<PriceRuleEntity>,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "config_id"
+    )
+    val addons: List<BillingAddonEntity> = emptyList()
 )
 
 data class TransactionWithMember(

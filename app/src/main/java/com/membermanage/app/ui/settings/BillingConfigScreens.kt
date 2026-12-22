@@ -52,12 +52,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.membermanage.app.data.local.entity.BillingAddonEntity
 import com.membermanage.app.data.local.entity.BillingConfigWithRules
 import com.membermanage.app.data.local.entity.PriceRuleEntity
+import com.membermanage.app.data.repository.AddonDraft
 import com.membermanage.app.data.repository.RuleDraft
 import com.membermanage.app.domain.billing.BillingCalculator
+import com.membermanage.app.ui.components.SegmentedPillBar
 import com.membermanage.app.ui.components.SimpleTimePickerDialog
+import com.membermanage.app.ui.components.StatusPill
 import com.membermanage.app.ui.theme.ArrearsRed
+import com.membermanage.app.ui.theme.PrimaryIndigo
 import com.membermanage.app.util.Formatters
 import java.time.LocalTime
 
@@ -167,6 +172,24 @@ fun BillingConfigsScreen(
                                 )
                             }
                         }
+
+                        val sortedAddons = item.addons.sortedBy { it.sortOrder }
+                        if (sortedAddons.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            sortedAddons.forEach { addon ->
+                                val timeDesc = if (addon.hasTimeRange) {
+                                    "${BillingCalculator.formatMinute(addon.startMinuteOfDay)}~${BillingCalculator.formatMinute(addon.endMinuteOfDay)}"
+                                } else {
+                                    "全天可用"
+                                }
+                                val defaultDesc = if (addon.defaultEnabled) " · 默认触发" else ""
+                                Text(
+                                    text = "+ [附加] ${addon.name}：+${Formatters.formatCents(addon.extraHourlyPriceCents)}/小时 ($timeDesc$defaultDesc)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = PrimaryIndigo
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -204,7 +227,8 @@ fun BillingConfigEditScreen(
         defaultHourlyPriceCents: Long,
         billingUnitMinutes: Int,
         isDefault: Boolean,
-        rules: List<RuleDraft>
+        rules: List<RuleDraft>,
+        addons: List<AddonDraft>
     ) -> Unit
 ) {
     var name by remember(existingConfig) {
@@ -237,7 +261,25 @@ fun BillingConfigEditScreen(
         }
     }
 
+    val addons = remember(existingConfig) {
+        mutableStateListOf<AddonDraft>().apply {
+            existingConfig?.addons?.sortedBy { it.sortOrder }?.forEach { a ->
+                add(
+                    AddonDraft(
+                        name = a.name,
+                        extraHourlyPriceCents = a.extraHourlyPriceCents,
+                        hasTimeRange = a.hasTimeRange,
+                        startMinuteOfDay = a.startMinuteOfDay,
+                        endMinuteOfDay = a.endMinuteOfDay,
+                        defaultEnabled = a.defaultEnabled
+                    )
+                )
+            }
+        }
+    }
+
     var editingRuleIndex by remember { mutableStateOf<Int?>(null) } // -1 means adding new rule
+    var editingAddonIndex by remember { mutableStateOf<Int?>(null) } // -1 means adding new addon
 
     val validationError = remember(rules.toList()) {
         BillingCalculator.validateRules(
@@ -249,6 +291,24 @@ fun BillingConfigEditScreen(
                     startMinuteOfDay = d.startMinuteOfDay,
                     endMinuteOfDay = d.endMinuteOfDay,
                     hourlyPriceCents = d.hourlyPriceCents,
+                    sortOrder = idx
+                )
+            }
+        )
+    }
+
+    val addonValidationError = remember(addons.toList()) {
+        BillingCalculator.validateAddons(
+            addons.mapIndexed { idx, a ->
+                BillingAddonEntity(
+                    accountId = 0L,
+                    configId = 0L,
+                    name = a.name,
+                    extraHourlyPriceCents = a.extraHourlyPriceCents,
+                    hasTimeRange = a.hasTimeRange,
+                    startMinuteOfDay = if (a.hasTimeRange) a.startMinuteOfDay else 0,
+                    endMinuteOfDay = if (a.hasTimeRange) a.endMinuteOfDay else 1440,
+                    defaultEnabled = a.defaultEnabled,
                     sortOrder = idx
                 )
             }
@@ -432,8 +492,95 @@ fun BillingConfigEditScreen(
             }
 
             item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "计费附加项 (${addons.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "如夜场加收、竞技模式，可在结算时按需叠加或移除",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(onClick = { editingAddonIndex = -1 }) {
+                        Icon(Icons.Default.Add, contentDescription = null)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("添加附加")
+                    }
+                }
+            }
+
+            if (addonValidationError != null) {
+                item {
+                    Text(
+                        text = addonValidationError,
+                        color = ArrearsRed,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+
+            items(addons.size) { index ->
+                val addon = addons[index]
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { editingAddonIndex = index }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = addon.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (addon.defaultEnabled) {
+                                    StatusPill(
+                                        text = "默认触发",
+                                        containerColor = PrimaryIndigo.copy(alpha = 0.14f),
+                                        contentColor = PrimaryIndigo
+                                    )
+                                }
+                            }
+                            val rangeText = if (addon.hasTimeRange) {
+                                "${BillingCalculator.formatMinute(addon.startMinuteOfDay)} ~ ${BillingCalculator.formatMinute(addon.endMinuteOfDay)}"
+                            } else {
+                                "全天可用"
+                            }
+                            Text(
+                                text = "+${Formatters.formatCents(addon.extraHourlyPriceCents)}/小时 · $rangeText",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = { addons.removeAt(index) }) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = "删除附加项", tint = ArrearsRed)
+                        }
+                    }
+                }
+            }
+
+            item {
                 val defaultPriceCents = Formatters.parseYuanToCents(defaultPriceInput)
-                val canSave = name.isNotBlank() && defaultPriceCents != null && defaultPriceCents >= 0L && validationError == null
+                val canSave = name.isNotBlank() &&
+                    defaultPriceCents != null &&
+                    defaultPriceCents >= 0L &&
+                    validationError == null &&
+                    addonValidationError == null
                 Button(
                     onClick = {
                         val defaultCents = defaultPriceCents ?: return@Button
@@ -443,7 +590,8 @@ fun BillingConfigEditScreen(
                             defaultCents,
                             billingUnitMinutes,
                             isDefault,
-                            rules.toList()
+                            rules.toList(),
+                            addons.toList()
                         )
                     },
                     enabled = canSave,
@@ -467,6 +615,22 @@ fun BillingConfigEditScreen(
                     rules.add(newRule)
                 }
                 editingRuleIndex = null
+            }
+        )
+    }
+
+    editingAddonIndex?.let { idx ->
+        val existing = if (idx in addons.indices) addons[idx] else null
+        BillingAddonDialog(
+            initialAddon = existing,
+            onDismiss = { editingAddonIndex = null },
+            onConfirm = { newAddon ->
+                if (idx in addons.indices) {
+                    addons[idx] = newAddon
+                } else {
+                    addons.add(newAddon)
+                }
+                editingAddonIndex = null
             }
         )
     }
@@ -547,6 +711,202 @@ private fun PriceRuleDialog(
                     )
                 },
                 enabled = priceCents != null && priceCents >= 0L && startMinute != endMinute
+            ) {
+                Text("确定")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+
+    if (pickStartTime) {
+        val safeStart = startMinute.coerceIn(0, 1439)
+        SimpleTimePickerDialog(
+            initialTime = LocalTime.of(safeStart / 60, safeStart % 60),
+            onDismiss = { pickStartTime = false },
+            onConfirm = { t ->
+                startMinute = t.hour * 60 + t.minute
+                pickStartTime = false
+            }
+        )
+    }
+
+    if (pickEndTime) {
+        val normalizedEnd = (endMinute % 1440).coerceIn(0, 1439)
+        SimpleTimePickerDialog(
+            initialTime = LocalTime.of(normalizedEnd / 60, normalizedEnd % 60),
+            onDismiss = { pickEndTime = false },
+            onConfirm = { t ->
+                val m = t.hour * 60 + t.minute
+                endMinute = if (m == 0) 24 * 60 else m
+                pickEndTime = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun BillingAddonDialog(
+    initialAddon: AddonDraft?,
+    onDismiss: () -> Unit,
+    onConfirm: (AddonDraft) -> Unit
+) {
+    var name by remember { mutableStateOf(initialAddon?.name.orEmpty()) }
+    var priceInput by remember {
+        mutableStateOf(
+            if (initialAddon != null) Formatters.formatCentsInput(initialAddon.extraHourlyPriceCents) else "5"
+        )
+    }
+    var hasTimeRange by remember { mutableStateOf(initialAddon?.hasTimeRange ?: false) }
+    var startMinute by remember {
+        mutableIntStateOf(
+            if (initialAddon?.hasTimeRange == true) initialAddon.startMinuteOfDay else 18 * 60
+        )
+    }
+    var endMinute by remember {
+        mutableIntStateOf(
+            if (initialAddon?.hasTimeRange == true) initialAddon.endMinuteOfDay else 24 * 60
+        )
+    }
+    var defaultEnabled by remember { mutableStateOf(initialAddon?.defaultEnabled ?: false) }
+    var pickStartTime by remember { mutableStateOf(false) }
+    var pickEndTime by remember { mutableStateOf(false) }
+
+    val priceCents = Formatters.parseYuanToCents(priceInput)
+    val invalidRange = hasTimeRange && startMinute == endMinute
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initialAddon == null) "添加计费附加项" else "编辑计费附加项") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("附加项名称（如：夜场费 / 竞技模式）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = priceInput,
+                    onValueChange = { priceInput = it },
+                    label = { Text("每小时加收（元/小时）") },
+                    isError = priceInput.isNotBlank() && priceCents == null,
+                    supportingText = if (priceInput.isNotBlank() && priceCents == null) {
+                        { Text("请输入有效非负金额（最多两位小数）") }
+                    } else null,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text(
+                    text = "生效范围",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Medium
+                )
+                SegmentedPillBar(
+                    options = listOf("全天可用", "指定时段触发"),
+                    selectedIndex = if (hasTimeRange) 1 else 0,
+                    onSelect = { idx ->
+                        val enableRange = idx == 1
+                        if (enableRange && !hasTimeRange && startMinute == 0 && endMinute == 1440) {
+                            startMinute = 18 * 60
+                            endMinute = 24 * 60
+                        }
+                        hasTimeRange = enableRange
+                    }
+                )
+
+                if (hasTimeRange) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(onClick = { pickStartTime = true }, modifier = Modifier.weight(1f)) {
+                            Text("起 ${BillingCalculator.formatMinute(startMinute)}")
+                        }
+                        OutlinedButton(onClick = { pickEndTime = true }, modifier = Modifier.weight(1f)) {
+                            Text("止 ${BillingCalculator.formatMinute(endMinute)}")
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = { endMinute = 24 * 60 },
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            Text("设为全天末尾 24:00")
+                        }
+                        if (startMinute > endMinute) {
+                            Text(
+                                text = "跨天时段",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PrimaryIndigo
+                            )
+                        }
+                    }
+                    if (invalidRange) {
+                        Text(
+                            text = "触发开始与结束时间不能相同",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ArrearsRed
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = { defaultEnabled = !defaultEnabled },
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = defaultEnabled,
+                            onCheckedChange = { defaultEnabled = it }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "结算时默认勾选触发",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "下单自动勾选（若设时段则仅在该时段计费），结账时仍可取消",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val trimmed = name.trim()
+                    onConfirm(
+                        AddonDraft(
+                            name = trimmed,
+                            extraHourlyPriceCents = priceCents ?: 0L,
+                            hasTimeRange = hasTimeRange,
+                            startMinuteOfDay = if (hasTimeRange) startMinute else 0,
+                            endMinuteOfDay = if (hasTimeRange) endMinute else 1440,
+                            defaultEnabled = defaultEnabled
+                        )
+                    )
+                },
+                enabled = name.isNotBlank() && priceCents != null && priceCents >= 0L && !invalidRange
             ) {
                 Text("确定")
             }

@@ -333,6 +333,7 @@ fun MemberManageRoot(
                                             workspaceViewModel.changePassword(oldPwd, newPwd)
                                         },
                                         onExportJson = { workspaceViewModel.exportBackupJson() },
+                                        onInspectBackup = { rawJson -> workspaceViewModel.inspectBackupSummary(rawJson) },
                                         onImportJson = { rawJson -> workspaceViewModel.importBackupJson(rawJson) },
                                         onNotify = { msg -> workspaceViewModel.notifyUser(msg) },
                                         onLogout = { workspaceViewModel.logout() }
@@ -537,14 +538,15 @@ fun MemberManageRoot(
                     BillingConfigEditScreen(
                         existingConfig = existing,
                         onBack = { navController.popBackStack() },
-                        onSave = { id, name, defaultCents, unitMinutes, isDefault, rules ->
+                        onSave = { id, name, defaultCents, unitMinutes, isDefault, rules, addons ->
                             workspaceViewModel.saveBillingConfig(
                                 configId = id,
                                 name = name,
                                 defaultHourlyPriceCents = defaultCents,
                                 billingUnitMinutes = unitMinutes,
                                 isDefault = isDefault,
-                                rules = rules
+                                rules = rules,
+                                addons = addons
                             ) {
                                 navController.popBackStack()
                             }

@@ -13,6 +13,7 @@ import com.membermanage.app.data.local.dao.GameTagDao
 import com.membermanage.app.data.local.dao.MemberDao
 import com.membermanage.app.data.local.dao.TransactionDao
 import com.membermanage.app.data.local.entity.AccountEntity
+import com.membermanage.app.data.local.entity.BillingAddonEntity
 import com.membermanage.app.data.local.entity.BillingConfigEntity
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
 import com.membermanage.app.data.local.entity.GameTagEntity
@@ -28,9 +29,10 @@ import com.membermanage.app.data.local.entity.TransactionEntity
         GameTagEntity::class,
         BillingConfigEntity::class,
         PriceRuleEntity::class,
+        BillingAddonEntity::class,
         TransactionEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -86,13 +88,38 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS billing_addons (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        account_id INTEGER NOT NULL,
+                        config_id INTEGER NOT NULL,
+                        name TEXT NOT NULL,
+                        extra_hourly_price_cents INTEGER NOT NULL,
+                        has_time_range INTEGER NOT NULL,
+                        start_minute_of_day INTEGER NOT NULL,
+                        end_minute_of_day INTEGER NOT NULL,
+                        default_enabled INTEGER NOT NULL,
+                        sort_order INTEGER NOT NULL,
+                        FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE,
+                        FOREIGN KEY(config_id) REFERENCES billing_configs(id) ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_billing_addons_account_id ON billing_addons(account_id)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_billing_addons_config_id ON billing_addons(config_id)")
+            }
+        }
+
         fun create(context: Context): AppDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 AppDatabase::class.java,
                 "member_manage.db"
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
         }
     }

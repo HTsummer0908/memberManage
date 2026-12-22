@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.membermanage.app.AppContainer
+import com.membermanage.app.data.backup.BackupPreviewInfo
 import com.membermanage.app.data.local.entity.AccountEntity
 import com.membermanage.app.data.local.entity.BillingConfigWithRules
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
@@ -12,6 +13,7 @@ import com.membermanage.app.data.local.entity.GameTagEntity
 import com.membermanage.app.data.local.entity.MemberEntity
 import com.membermanage.app.data.local.entity.PaymentMode
 import com.membermanage.app.data.local.entity.TransactionWithMember
+import com.membermanage.app.data.repository.AddonDraft
 import com.membermanage.app.data.repository.RuleDraft
 import com.membermanage.app.domain.billing.BillingResult
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -417,6 +419,7 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         billingUnitMinutes: Int,
         isDefault: Boolean,
         rules: List<RuleDraft>,
+        addons: List<AddonDraft> = emptyList(),
         onSuccess: () -> Unit = {}
     ) {
         val accountId = requireAccountId() ?: return
@@ -428,7 +431,8 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
                 defaultHourlyPriceCents = defaultHourlyPriceCents,
                 billingUnitMinutes = billingUnitMinutes,
                 isDefault = isDefault,
-                rules = rules
+                rules = rules,
+                addons = addons
             )
                 .onSuccess {
                     _toastEvents.emit("计费方案已保存")
@@ -490,6 +494,10 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         val accountId = currentAccountId.value
             ?: return Result.failure(IllegalStateException("请先登录账号"))
         return container.backupManager.exportAccountJson(accountId)
+    }
+
+    fun inspectBackupSummary(rawJson: String): Result<BackupPreviewInfo> {
+        return container.backupManager.inspectBackupSummary(rawJson)
     }
 
     fun importBackupJson(rawJson: String) {

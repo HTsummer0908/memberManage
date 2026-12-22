@@ -2,6 +2,7 @@ package com.membermanage.app.data.backup
 
 import androidx.room.withTransaction
 import com.membermanage.app.data.local.AppDatabase
+import com.membermanage.app.data.local.entity.BillingAddonEntity
 import com.membermanage.app.data.local.entity.BillingConfigEntity
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
 import com.membermanage.app.data.local.entity.CustomerType
@@ -26,9 +27,15 @@ data class BackupGameTag(
     val sortOrder: Int = 0
 )
 
+/**
+ * Keeps schemaVersion = 2 on export so older v2/v3 apps with ignoreUnknownKeys = true
+ * can still import backups cleanly without rejecting "备份文件版本过高", while formatRevision
+ * tracks the additive field set (v4 add-ons, walk-ins, game tags).
+ */
 @Serializable
 data class AccountBackupPayload(
-    val schemaVersion: Int = 3,
+    val schemaVersion: Int = 2,
+    val formatRevision: Int = 4,
     val exportedAt: Long,
     val accountUsername: String,
     val accountDisplayName: String,
@@ -65,7 +72,8 @@ data class BackupBillingConfig(
     val billingUnitMinutes: Int,
     val isDefault: Boolean,
     val createdAt: Long,
-    val rules: List<BackupPriceRule>
+    val rules: List<BackupPriceRule>,
+    val addons: List<BackupBillingAddon> = emptyList()
 )
 
 @Serializable
@@ -75,6 +83,17 @@ data class BackupPriceRule(
     val endMinuteOfDay: Int,
     val hourlyPriceCents: Long,
     val sortOrder: Int
+)
+
+@Serializable
+data class BackupBillingAddon(
+    val name: String,
+    val extraHourlyPriceCents: Long,
+    val hasTimeRange: Boolean = false,
+    val startMinuteOfDay: Int = 0,
+    val endMinuteOfDay: Int = 1440,
+    val defaultEnabled: Boolean = false,
+    val sortOrder: Int = 0
 )
 
 @Serializable
@@ -97,11 +116,43 @@ data class BackupTransaction(
     val createdAt: Long
 )
 
+data class BackupPreviewInfo(
+    val accountUsername: String,
+    val accountDisplayName: String,
+    val exportedAt: Long,
+    val schemaVersion: Int,
+    val formatRevision: Int,
+    val memberCount: Int,
+    val configCount: Int,
+    val addonCount: Int,
+    val transactionCount: Int
+)
+
 class BackupManager(private val db: AppDatabase) {
     private val json = Json {
         prettyPrint = true
         ignoreUnknownKeys = true
         encodeDefaults = true
+    }
+
+    fun inspectBackupSummary(rawJson: String): Result<BackupPreviewInfo> {
+        return runCatching {
+            val payload = json.decodeFromString<AccountBackupPayload>(rawJson)
+            if (payload.schemaVersion > 4) {
+                throw IllegalArgumentException("备份文件版本过高，请升级应用后导入")
+            }
+            BackupPreviewInfo(
+                accountUsername = payload.accountUsername,
+                accountDisplayName = payload.accountDisplayName,
+                exportedAt = payload.exportedAt,
+                schemaVersion = payload.schemaVersion,
+                formatRevision = payload.formatRevision,
+                memberCount = payload.members.size,
+                configCount = payload.billingConfigs.size,
+                addonCount = payload.billingConfigs.sumOf { it.addons.size },
+                transactionCount = payload.transactions.size
+            )
+        }
     }
 
     suspend fun exportAccountJson(accountId: Long): Result<String> {
@@ -115,6 +166,8 @@ class BackupManager(private val db: AppDatabase) {
             val gameTags = db.gameTagDao().getGameTagsOnce(accountId)
 
             val payload = AccountBackupPayload(
+                schemaVersion = 2,
+                formatRevision = 4,
                 exportedAt = System.currentTimeMillis(),
                 accountUsername = account.username,
                 accountDisplayName = account.displayName,
@@ -151,6 +204,17 @@ class BackupManager(private val db: AppDatabase) {
                                 endMinuteOfDay = r.endMinuteOfDay,
                                 hourlyPriceCents = r.hourlyPriceCents,
                                 sortOrder = r.sortOrder
+                            )
+                        },
+                        addons = cwr.addons.sortedBy { it.sortOrder }.map { a ->
+                            BackupBillingAddon(
+                                name = a.name,
+                                extraHourlyPriceCents = a.extraHourlyPriceCents,
+                                hasTimeRange = a.hasTimeRange,
+                                startMinuteOfDay = a.startMinuteOfDay,
+                                endMinuteOfDay = a.endMinuteOfDay,
+                                defaultEnabled = a.defaultEnabled,
+                                sortOrder = a.sortOrder
                             )
                         }
                     )
@@ -189,7 +253,7 @@ class BackupManager(private val db: AppDatabase) {
     suspend fun importAccountJson(accountId: Long, rawJson: String): Result<String> {
         return runCatching {
             val payload = json.decodeFromString<AccountBackupPayload>(rawJson)
-            if (payload.schemaVersion > 3) {
+            if (payload.schemaVersion > 4) {
                 throw IllegalArgumentException("备份文件版本过高，请升级应用后导入")
             }
 
@@ -258,6 +322,7 @@ class BackupManager(private val db: AppDatabase) {
                     memberIdMap[m.originalId] = newMemberId
                 }
 
+                var restoredAddons = 0
                 if (payload.billingConfigs.isEmpty()) {
                     billingDao.insertConfig(
                         BillingConfigEntity(
@@ -299,6 +364,24 @@ class BackupManager(private val db: AppDatabase) {
                                 }
                             )
                         }
+                        if (cfg.addons.isNotEmpty()) {
+                            billingDao.insertAddons(
+                                cfg.addons.mapIndexed { idx, a ->
+                                    BillingAddonEntity(
+                                        accountId = accountId,
+                                        configId = newConfigId,
+                                        name = a.name,
+                                        extraHourlyPriceCents = a.extraHourlyPriceCents,
+                                        hasTimeRange = a.hasTimeRange,
+                                        startMinuteOfDay = a.startMinuteOfDay,
+                                        endMinuteOfDay = a.endMinuteOfDay,
+                                        defaultEnabled = a.defaultEnabled,
+                                        sortOrder = idx
+                                    )
+                                }
+                            )
+                            restoredAddons += cfg.addons.size
+                        }
                     }
                 }
 
@@ -328,7 +411,8 @@ class BackupManager(private val db: AppDatabase) {
                     )
                     restoredTxCount++
                 }
-                "导入成功：${payload.members.size} 位客户，${payload.billingConfigs.size} 套计费方案，$restoredTxCount 条流水"
+                val addonPart = if (restoredAddons > 0) "（含 $restoredAddons 个附加项）" else ""
+                "导入成功：${payload.members.size} 位客户，${payload.billingConfigs.size} 套计费方案$addonPart，$restoredTxCount 条流水"
             }
         }
     }

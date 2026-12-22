@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -50,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.membermanage.app.data.local.entity.BillingAddonEntity
 import com.membermanage.app.data.local.entity.BillingConfigWithRules
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
 import com.membermanage.app.data.local.entity.CustomerType
@@ -184,6 +186,14 @@ fun PlayConsumeScreen(
         billingConfigs.firstOrNull { it.config.id == selectedConfigId }
             ?: billingConfigs.firstOrNull()
     }
+    var selectedAddonIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    LaunchedEffect(selectedConfig?.config?.id, selectedConfig?.addons) {
+        selectedAddonIds = selectedConfig?.addons
+            ?.filter { it.defaultEnabled }
+            ?.map { it.id }
+            ?.toSet()
+            .orEmpty()
+    }
 
     // Start & End times (completely decoupled date and time pickers)
     val nowTruncated = remember { LocalDateTime.now().truncatedTo(ChronoUnit.MINUTES) }
@@ -206,15 +216,25 @@ fun PlayConsumeScreen(
     var finalAmountInput by remember { mutableStateOf("") }
     var userEditedAmount by remember { mutableStateOf(false) }
 
-    val billingResult = remember(startTime, endTime, selectedConfig) {
+    val selectedAddons = remember(selectedConfig, selectedAddonIds) {
+        selectedConfig?.addons?.filter { it.id in selectedAddonIds }.orEmpty()
+    }
+
+    val billingResult = remember(startTime, endTime, selectedConfig, selectedAddons) {
         if (selectedConfig == null || !endTime.isAfter(startTime)) {
             BillingResult(0, 0, 0L, emptyList())
         } else {
-            BillingCalculator.calculate(startTime, endTime, selectedConfig.config, selectedConfig.rules)
+            BillingCalculator.calculate(
+                startTime,
+                endTime,
+                selectedConfig.config,
+                selectedConfig.rules,
+                selectedAddons
+            )
         }
     }
 
-    LaunchedEffect(billingResult.totalCents, startTime, endTime, selectedConfigId) {
+    LaunchedEffect(billingResult.totalCents, startTime, endTime, selectedConfigId, selectedAddonIds) {
         if (!userEditedAmount) {
             finalAmountInput = Formatters.formatCentsInput(billingResult.totalCents)
         }
@@ -448,6 +468,7 @@ fun PlayConsumeScreen(
                             Text("暂无计费方案，请先到配置页添加。", color = ArrearsRed)
                         } else {
                             val cfg = selectedConfig?.config
+                            val addons = selectedConfig?.addons.orEmpty()
                             SelectorTriggerRow(
                                 label = "当前方案",
                                 value = if (cfg != null) {
@@ -455,10 +476,140 @@ fun PlayConsumeScreen(
                                 } else "",
                                 leadingIcon = Icons.Default.Tune,
                                 supportingText = cfg?.let {
-                                    "${Formatters.formatBillingUnit(it.billingUnitMinutes)} · 兜底 ${Formatters.formatCents(it.defaultHourlyPriceCents)}/h"
+                                    val addonSummary = if (addons.isNotEmpty()) " · ${addons.size}项附加" else ""
+                                    "${Formatters.formatBillingUnit(it.billingUnitMinutes)} · 兜底 ${Formatters.formatCents(it.defaultHourlyPriceCents)}/h$addonSummary"
                                 },
                                 onClick = { showConfigSheet = true }
                             )
+                            if (selectedConfig != null && addons.isNotEmpty()) {
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "可选附加项（已选 ${selectedAddons.size}/${addons.size}）",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = "可叠加或取消默认项",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                addons.forEach { addon ->
+                                    val checked = addon.id in selectedAddonIds
+                                    val preview = remember(startTime, endTime, selectedConfig, addon) {
+                                        if (!endTime.isAfter(startTime)) {
+                                            null
+                                        } else {
+                                            BillingCalculator.previewAddonForRange(
+                                                startTime,
+                                                endTime,
+                                                selectedConfig.config,
+                                                addon
+                                            )
+                                        }
+                                    }
+                                    val toggleAddon = {
+                                        selectedAddonIds = if (checked) {
+                                            selectedAddonIds - addon.id
+                                        } else {
+                                            selectedAddonIds + addon.id
+                                        }
+                                    }
+                                    val rangeDesc = if (addon.hasTimeRange) {
+                                        "${BillingCalculator.formatMinute(addon.startMinuteOfDay)}~${BillingCalculator.formatMinute(addon.endMinuteOfDay)}触发"
+                                    } else {
+                                        "全天可用"
+                                    }
+                                    val triggerDesc = when {
+                                        preview == null -> "请先选择有效时间段"
+                                        preview.matchedMinutes <= 0 -> "当前时段未触发"
+                                        else -> "触发 ${preview.matchedMinutes}分"
+                                    }
+                                    Surface(
+                                        onClick = toggleAddon,
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (checked) {
+                                            SecondaryTeal.copy(alpha = 0.08f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+                                        },
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (checked) {
+                                                SecondaryTeal.copy(alpha = 0.45f)
+                                            } else {
+                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                                            }
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Checkbox(
+                                                checked = checked,
+                                                onCheckedChange = { toggleAddon() }
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = addon.name,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    if (addon.defaultEnabled) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            color = SecondaryTeal.copy(alpha = 0.14f)
+                                                        ) {
+                                                            Text(
+                                                                text = "默认",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = SecondaryTeal,
+                                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                Text(
+                                                    text = "+${Formatters.formatCents(addon.extraHourlyPriceCents)}/h · $rangeDesc · $triggerDesc",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            val amountLabel = when {
+                                                !checked -> "未选"
+                                                preview == null || preview.amountCents <= 0L -> "¥0.00"
+                                                else -> "+${Formatters.formatCents(preview.amountCents)}"
+                                            }
+                                            val amountColor = when {
+                                                checked && preview != null && preview.amountCents > 0L -> SecondaryTeal
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                            Text(
+                                                text = amountLabel,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = amountColor
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -651,16 +802,18 @@ fun PlayConsumeScreen(
                                         .padding(vertical = 3.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
+                                    val prefix = if (seg.isAddon) "+ " else ""
                                     Text(
-                                        text = "${seg.label} ${seg.rangeText} (${seg.minutes}分 × ${Formatters.formatCents(seg.hourlyPriceCents)}/h)",
+                                        text = "$prefix${seg.label} ${seg.rangeText} (${seg.minutes}分 × ${Formatters.formatCents(seg.hourlyPriceCents)}/h)",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = if (seg.isAddon) SecondaryTeal else MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.weight(1f)
                                     )
                                     Text(
-                                        text = Formatters.formatCents(seg.amountCents),
+                                        text = if (seg.isAddon) "+${Formatters.formatCents(seg.amountCents)}" else Formatters.formatCents(seg.amountCents),
                                         style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (seg.isAddon) SecondaryTeal else MaterialTheme.colorScheme.onSurface
                                     )
                                 }
                             }
@@ -668,6 +821,27 @@ fun PlayConsumeScreen(
                             Spacer(modifier = Modifier.height(8.dp))
                             HorizontalDivider()
                             Spacer(modifier = Modifier.height(8.dp))
+
+                            if (billingResult.addonTotalCents > 0L) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "基础 + 附加",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "${Formatters.formatCents(billingResult.baseTotalCents)} + ${Formatters.formatCents(billingResult.addonTotalCents)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = SecondaryTeal
+                                    )
+                                }
+                            }
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),

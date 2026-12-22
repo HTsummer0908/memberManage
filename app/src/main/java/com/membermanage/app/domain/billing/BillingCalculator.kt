@@ -1,5 +1,6 @@
 package com.membermanage.app.domain.billing
 
+import com.membermanage.app.data.local.entity.BillingAddonEntity
 import com.membermanage.app.data.local.entity.BillingConfigEntity
 import com.membermanage.app.data.local.entity.PriceRuleEntity
 import kotlinx.serialization.Serializable
@@ -15,6 +16,15 @@ data class BillingSegment(
     val rangeText: String,
     val minutes: Int,
     val hourlyPriceCents: Long,
+    val amountCents: Long,
+    val isAddon: Boolean = false
+)
+
+data class AddonPreview(
+    val addonId: Long,
+    val name: String,
+    val extraHourlyPriceCents: Long,
+    val matchedMinutes: Int,
     val amountCents: Long
 )
 
@@ -22,10 +32,13 @@ data class BillingResult(
     val actualMinutes: Int,
     val billedMinutes: Int,
     val totalCents: Long,
-    val segments: List<BillingSegment>
+    val segments: List<BillingSegment>,
+    val baseTotalCents: Long = totalCents,
+    val addonTotalCents: Long = 0L,
+    val addonPreviews: List<AddonPreview> = emptyList()
 )
 
-private data class NormalizedRule(
+private data class NormalizedInterval(
     val label: String,
     val startMinute: Int,
     val endMinute: Int,
@@ -41,11 +54,12 @@ object BillingCalculator {
         endMillis: Long,
         config: BillingConfigEntity,
         rules: List<PriceRuleEntity>,
+        selectedAddons: List<BillingAddonEntity> = emptyList(),
         zoneId: ZoneId = ZoneId.systemDefault()
     ): BillingResult {
         val start = LocalDateTime.ofInstant(Instant.ofEpochMilli(startMillis), zoneId)
         val end = LocalDateTime.ofInstant(Instant.ofEpochMilli(endMillis), zoneId)
-        return calculate(start, end, config, rules)
+        return calculate(start, end, config, rules, selectedAddons)
     }
 
     fun calculate(
@@ -53,6 +67,16 @@ object BillingCalculator {
         rawEnd: LocalDateTime,
         config: BillingConfigEntity,
         rules: List<PriceRuleEntity>
+    ): BillingResult {
+        return calculate(rawStart, rawEnd, config, rules, emptyList())
+    }
+
+    fun calculate(
+        rawStart: LocalDateTime,
+        rawEnd: LocalDateTime,
+        config: BillingConfigEntity,
+        rules: List<PriceRuleEntity>,
+        selectedAddons: List<BillingAddonEntity>
     ): BillingResult {
         val start = rawStart.truncatedTo(ChronoUnit.MINUTES)
         val end = rawEnd.truncatedTo(ChronoUnit.MINUTES)
@@ -74,7 +98,7 @@ object BillingCalculator {
         val isMultiDay = start.toLocalDate() != effectiveEnd.toLocalDate()
         val normalizedRules = normalizeRules(rules)
 
-        val segments = mutableListOf<BillingSegment>()
+        val baseSegments = mutableListOf<BillingSegment>()
         var cursor = start
 
         while (cursor.isBefore(effectiveEnd)) {
@@ -114,13 +138,14 @@ object BillingCalculator {
                 val segMinutes = segEndMin - m
                 if (segMinutes > 0) {
                     val amountCents = (segMinutes.toLong() * priceCents + 30L) / 60L
-                    segments.add(
+                    baseSegments.add(
                         BillingSegment(
                             label = label,
                             rangeText = "$dayPrefix${formatMinute(m)}-${formatMinute(segEndMin)}",
                             minutes = segMinutes,
                             hourlyPriceCents = priceCents,
-                            amountCents = amountCents
+                            amountCents = amountCents,
+                            isAddon = false
                         )
                     )
                 }
@@ -129,13 +154,134 @@ object BillingCalculator {
             cursor = dayEndCursor
         }
 
-        val totalCents = segments.sumOf { it.amountCents }
+        val baseTotalCents = baseSegments.sumOf { it.amountCents }
+
+        // Calculate add-ons (can overlap each other and base rules)
+        val addonPreviews = mutableListOf<AddonPreview>()
+        val addonSegments = mutableListOf<BillingSegment>()
+
+        for (addon in selectedAddons) {
+            val preview = calculateAddonMatch(start, effectiveEnd, billedMinutes, isMultiDay, addon)
+            addonPreviews.add(preview.first)
+            preview.second?.let { addonSegments.add(it) }
+        }
+
+        val addonTotalCents = addonPreviews.sumOf { it.amountCents }
+        val allSegments = baseSegments + addonSegments
+        val totalCents = baseTotalCents + addonTotalCents
+
         return BillingResult(
             actualMinutes = actualMinutes,
             billedMinutes = billedMinutes,
             totalCents = totalCents,
-            segments = segments
+            segments = allSegments,
+            baseTotalCents = baseTotalCents,
+            addonTotalCents = addonTotalCents,
+            addonPreviews = addonPreviews
         )
+    }
+
+    fun previewAddonForRange(
+        rawStart: LocalDateTime,
+        rawEnd: LocalDateTime,
+        config: BillingConfigEntity,
+        addon: BillingAddonEntity
+    ): AddonPreview {
+        val start = rawStart.truncatedTo(ChronoUnit.MINUTES)
+        val end = rawEnd.truncatedTo(ChronoUnit.MINUTES)
+        val rawMinutes = ChronoUnit.MINUTES.between(start, end)
+        if (rawMinutes <= 0L) {
+            return AddonPreview(addon.id, addon.name, addon.extraHourlyPriceCents, 0, 0L)
+        }
+        val actualMinutes = rawMinutes.coerceAtMost(366L * 24L * 60L).toInt()
+        val unit = config.billingUnitMinutes.coerceAtLeast(1)
+        val billedMinutes = if (unit == 1) {
+            actualMinutes
+        } else {
+            ((actualMinutes + unit - 1) / unit) * unit
+        }
+        val effectiveEnd = start.plusMinutes(billedMinutes.toLong())
+        val isMultiDay = start.toLocalDate() != effectiveEnd.toLocalDate()
+        return calculateAddonMatch(start, effectiveEnd, billedMinutes, isMultiDay, addon).first
+    }
+
+    private fun calculateAddonMatch(
+        start: LocalDateTime,
+        effectiveEnd: LocalDateTime,
+        billedMinutes: Int,
+        isMultiDay: Boolean,
+        addon: BillingAddonEntity
+    ): Pair<AddonPreview, BillingSegment?> {
+        if (!addon.hasTimeRange) {
+            val amountCents = (billedMinutes.toLong() * addon.extraHourlyPriceCents + 30L) / 60L
+            val preview = AddonPreview(
+                addonId = addon.id,
+                name = addon.name,
+                extraHourlyPriceCents = addon.extraHourlyPriceCents,
+                matchedMinutes = billedMinutes,
+                amountCents = amountCents
+            )
+            val seg = if (billedMinutes > 0) {
+                BillingSegment(
+                    label = "[附加] ${addon.name}",
+                    rangeText = "全程",
+                    minutes = billedMinutes,
+                    hourlyPriceCents = addon.extraHourlyPriceCents,
+                    amountCents = amountCents,
+                    isAddon = true
+                )
+            } else null
+            return preview to seg
+        }
+
+        val intervals = normalizeMinuteInterval(addon.name, addon.startMinuteOfDay, addon.endMinuteOfDay, addon.extraHourlyPriceCents)
+        var matchedMinutes = 0
+        val matchedRanges = mutableListOf<String>()
+
+        var cursor = start
+        while (cursor.isBefore(effectiveEnd)) {
+            val dayStart = cursor.toLocalDate().atStartOfDay()
+            val nextDayStart = dayStart.plusDays(1)
+            val dayEndCursor = if (effectiveEnd.isBefore(nextDayStart)) effectiveEnd else nextDayStart
+
+            val startMin = cursor.hour * 60 + cursor.minute
+            val endMin = if (dayEndCursor == nextDayStart) {
+                1440
+            } else {
+                dayEndCursor.hour * 60 + dayEndCursor.minute
+            }
+            val dayPrefix = if (isMultiDay) "${cursor.toLocalDate().format(dateFormatter)} " else ""
+
+            for (iv in intervals) {
+                val overlapStart = maxOf(startMin, iv.startMinute)
+                val overlapEnd = minOf(endMin, iv.endMinute)
+                if (overlapEnd > overlapStart) {
+                    matchedMinutes += (overlapEnd - overlapStart)
+                    matchedRanges.add("$dayPrefix${formatMinute(overlapStart)}-${formatMinute(overlapEnd)}")
+                }
+            }
+            cursor = dayEndCursor
+        }
+
+        val amountCents = (matchedMinutes.toLong() * addon.extraHourlyPriceCents + 30L) / 60L
+        val preview = AddonPreview(
+            addonId = addon.id,
+            name = addon.name,
+            extraHourlyPriceCents = addon.extraHourlyPriceCents,
+            matchedMinutes = matchedMinutes,
+            amountCents = amountCents
+        )
+        val seg = if (matchedMinutes > 0) {
+            BillingSegment(
+                label = "[附加] ${addon.name}",
+                rangeText = matchedRanges.joinToString(", "),
+                minutes = matchedMinutes,
+                hourlyPriceCents = addon.extraHourlyPriceCents,
+                amountCents = amountCents,
+                isAddon = true
+            )
+        } else null
+        return preview to seg
     }
 
     /**
@@ -153,9 +299,6 @@ object BillingCalculator {
             if (rule.startMinuteOfDay == rule.endMinuteOfDay) {
                 return "时段「${rule.label}」开始和结束时间不能相同"
             }
-            if (rule.startMinuteOfDay == 0 && rule.endMinuteOfDay == 1440) {
-                continue
-            }
         }
 
         val normalized = normalizeRules(rules)
@@ -169,44 +312,53 @@ object BillingCalculator {
         return null
     }
 
-    private fun normalizeRules(rules: List<PriceRuleEntity>): List<NormalizedRule> {
-        val list = mutableListOf<NormalizedRule>()
-        for (r in rules) {
-            if (r.startMinuteOfDay == r.endMinuteOfDay) continue
-            if (r.endMinuteOfDay > r.startMinuteOfDay) {
-                list.add(
-                    NormalizedRule(
-                        label = r.label,
-                        startMinute = r.startMinuteOfDay,
-                        endMinute = r.endMinuteOfDay,
-                        hourlyPriceCents = r.hourlyPriceCents
-                    )
-                )
-            } else {
-                // Cross-midnight rule, e.g. 22:00 (1320) -> 02:00 (120)
-                if (r.startMinuteOfDay < 1440) {
-                    list.add(
-                        NormalizedRule(
-                            label = r.label,
-                            startMinute = r.startMinuteOfDay,
-                            endMinute = 1440,
-                            hourlyPriceCents = r.hourlyPriceCents
-                        )
-                    )
+    fun validateAddons(addons: List<BillingAddonEntity>): String? {
+        for (addon in addons) {
+            if (addon.name.isBlank()) {
+                return "附加项名称不能为空"
+            }
+            if (addon.extraHourlyPriceCents < 0L) {
+                return "附加项「${addon.name}」加收单价不能为负数"
+            }
+            if (addon.hasTimeRange) {
+                if (addon.startMinuteOfDay !in 0..1439 || addon.endMinuteOfDay !in 0..1440) {
+                    return "附加项「${addon.name}」触发时间范围无效"
                 }
-                if (r.endMinuteOfDay > 0) {
-                    list.add(
-                        NormalizedRule(
-                            label = r.label,
-                            startMinute = 0,
-                            endMinute = r.endMinuteOfDay,
-                            hourlyPriceCents = r.hourlyPriceCents
-                        )
-                    )
+                if (addon.startMinuteOfDay == addon.endMinuteOfDay) {
+                    return "附加项「${addon.name}」触发开始和结束时间不能相同"
                 }
             }
         }
+        return null
+    }
+
+    private fun normalizeRules(rules: List<PriceRuleEntity>): List<NormalizedInterval> {
+        val list = mutableListOf<NormalizedInterval>()
+        for (r in rules) {
+            list.addAll(normalizeMinuteInterval(r.label, r.startMinuteOfDay, r.endMinuteOfDay, r.hourlyPriceCents))
+        }
         return list.sortedBy { it.startMinute }
+    }
+
+    private fun normalizeMinuteInterval(
+        label: String,
+        startMinuteOfDay: Int,
+        endMinuteOfDay: Int,
+        priceCents: Long
+    ): List<NormalizedInterval> {
+        if (startMinuteOfDay == endMinuteOfDay) return emptyList()
+        return if (endMinuteOfDay > startMinuteOfDay) {
+            listOf(NormalizedInterval(label, startMinuteOfDay, endMinuteOfDay, priceCents))
+        } else {
+            buildList {
+                if (startMinuteOfDay < 1440) {
+                    add(NormalizedInterval(label, startMinuteOfDay, 1440, priceCents))
+                }
+                if (endMinuteOfDay > 0) {
+                    add(NormalizedInterval(label, 0, endMinuteOfDay, priceCents))
+                }
+            }
+        }
     }
 
     fun formatMinute(minuteOfDay: Int): String {

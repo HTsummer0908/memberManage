@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
 import com.membermanage.app.data.local.entity.AccountEntity
+import com.membermanage.app.data.local.entity.BillingAddonEntity
 import com.membermanage.app.data.local.entity.BillingConfigEntity
 import com.membermanage.app.data.local.entity.BillingConfigWithRules
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
@@ -156,6 +157,12 @@ interface BillingDao {
 
     @Query("DELETE FROM price_rules WHERE config_id = :configId AND account_id = :accountId")
     suspend fun deleteRulesForConfig(accountId: Long, configId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAddons(addons: List<BillingAddonEntity>)
+
+    @Query("DELETE FROM billing_addons WHERE config_id = :configId AND account_id = :accountId")
+    suspend fun deleteAddonsForConfig(accountId: Long, configId: Long)
 }
 
 @Dao

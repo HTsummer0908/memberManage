@@ -998,7 +998,8 @@ fun BillingConfigPickerSheet(
                                 }
                                 Spacer(modifier = Modifier.height(3.dp))
                                 Text(
-                                    text = "${Formatters.formatBillingUnit(cfg.billingUnitMinutes)} · 兜底 ${Formatters.formatCents(cfg.defaultHourlyPriceCents)}/h",
+                                    text = "${Formatters.formatBillingUnit(cfg.billingUnitMinutes)} · 兜底 ${Formatters.formatCents(cfg.defaultHourlyPriceCents)}/h" +
+                                        if (item.addons.isNotEmpty()) " · ${item.addons.size}项附加" else "",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

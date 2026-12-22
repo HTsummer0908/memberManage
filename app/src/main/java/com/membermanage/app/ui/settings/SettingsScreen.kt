@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.membermanage.app.data.backup.BackupPreviewInfo
 import com.membermanage.app.data.local.entity.AccountEntity
 import com.membermanage.app.data.local.entity.BillingConfigWithRules
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
@@ -78,6 +79,7 @@ fun SettingsScreen(
     onUpdateDisplayName: (String) -> Unit,
     onChangePassword: (oldPwd: String, newPwd: String) -> Unit,
     onExportJson: suspend () -> Result<String>,
+    onInspectBackup: (String) -> Result<BackupPreviewInfo>,
     onImportJson: (String) -> Unit,
     onNotify: (String) -> Unit,
     onLogout: () -> Unit
@@ -88,6 +90,7 @@ fun SettingsScreen(
     var showEditNameDialog by remember { mutableStateOf(false) }
     var showChangePwdDialog by remember { mutableStateOf(false) }
     var pendingImportJson by remember { mutableStateOf<String?>(null) }
+    var pendingPreview by remember { mutableStateOf<BackupPreviewInfo?>(null) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -124,7 +127,14 @@ fun SettingsScreen(
                 }
             }
             readResult
-                .onSuccess { content -> pendingImportJson = content }
+                .onSuccess { content ->
+                    onInspectBackup(content)
+                        .onSuccess { preview ->
+                            pendingPreview = preview
+                            pendingImportJson = content
+                        }
+                        .onFailure { onNotify("解析备份失败：${it.message}") }
+                }
                 .onFailure { onNotify("读取失败：${it.message}") }
         }
     }
@@ -327,17 +337,49 @@ fun SettingsScreen(
     }
 
     if (pendingImportJson != null) {
+        val preview = pendingPreview
         AlertDialog(
-            onDismissRequest = { pendingImportJson = null },
+            onDismissRequest = {
+                pendingImportJson = null
+                pendingPreview = null
+            },
             title = { Text("确认覆盖导入？") },
             text = {
-                Text("将覆盖「${account?.displayName}」现有全部数据，不可撤销。")
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (preview != null) {
+                        Text(
+                            text = "来源账号：${preview.accountDisplayName} (${preview.accountUsername})",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(
+                            text = "导出时间：${Formatters.formatDateTime(preview.exportedAt)}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        val addonNote = if (preview.addonCount > 0) "（含 ${preview.addonCount} 项附加）" else ""
+                        Text(
+                            text = "包含数据：${preview.memberCount} 位成员 · ${preview.configCount} 套方案$addonNote · ${preview.transactionCount} 条流水",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(
+                            text = "格式版本：schema v${preview.schemaVersion} / r${preview.formatRevision}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                    }
+                    Text(
+                        text = "将覆盖「${account?.displayName}」现有全部数据，不可撤销。",
+                        color = ArrearsRed,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
                         val raw = pendingImportJson ?: return@TextButton
                         pendingImportJson = null
+                        pendingPreview = null
                         onImportJson(raw)
                     }
                 ) {
@@ -345,7 +387,12 @@ fun SettingsScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingImportJson = null }) { Text("取消") }
+                TextButton(
+                    onClick = {
+                        pendingImportJson = null
+                        pendingPreview = null
+                    }
+                ) { Text("取消") }
             }
         )
     }
