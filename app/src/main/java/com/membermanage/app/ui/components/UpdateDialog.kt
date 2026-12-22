@@ -1,6 +1,7 @@
 package com.membermanage.app.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -165,6 +166,10 @@ fun UpdateCenterDialog(
                                             Spacer(modifier = Modifier.width(4.dp))
                                             Text("加速重试")
                                         }
+                                    } else if (preferences.useMirror) {
+                                        Button(onClick = { onRecheck(false) }) {
+                                            Text("直连重试")
+                                        }
                                     }
                                 }
                             }
@@ -305,6 +310,10 @@ fun UpdateCenterDialog(
                                             OutlinedButton(onClick = { onStartDownload(true) }) {
                                                 Text("开启加速通道重试下载")
                                             }
+                                        } else if (!downloadState.canRetryWithMirror) {
+                                            OutlinedButton(onClick = { onStartDownload(false) }) {
+                                                Text("关闭加速并直连重试")
+                                            }
                                         }
                                     }
                                 }
@@ -327,7 +336,9 @@ fun UpdateCenterDialog(
                 if (showAdvancedSettings) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleAutoCheck(!preferences.autoCheckEnabled) },
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -346,7 +357,9 @@ fun UpdateCenterDialog(
                         }
 
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleMirror(!preferences.useMirror) },
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -386,7 +399,7 @@ fun UpdateCenterDialog(
                             OutlinedTextField(
                                 value = mirrorDraft,
                                 onValueChange = { mirrorDraft = it },
-                                label = { Text("自定义加速前缀（如 https://ghfast.top/）") },
+                                label = { Text("自定义加速前缀（如 https://gh-proxy.com/）") },
                                 singleLine = true,
                                 isError = isMirrorInvalid,
                                 supportingText = if (isMirrorInvalid) {

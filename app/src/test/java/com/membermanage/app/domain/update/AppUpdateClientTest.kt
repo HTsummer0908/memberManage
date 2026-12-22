@@ -127,24 +127,26 @@ class AppUpdateClientTest {
 
                     when (path) {
                         "/latest.json" -> {
-                            if (manifestMode.get() == "404") {
-                                sendResponse("404 Not Found", "text/plain", ByteArray(0))
-                            } else {
-                                val jsonBody = """
-                                    {
-                                      "tagName": "v1.4.0",
-                                      "versionCode": 5,
-                                      "versionName": "1.4.0",
-                                      "title": "MemberManage v1.4.0",
-                                      "publishedAt": "2026-12-23T08:00:00Z",
-                                      "releaseNotes": "- 新增功能\n- 性能优化",
-                                      "apkFileName": "MemberManage-v1.4.0-release.apk",
-                                      "apkSize": ${apkBytes.size},
-                                      "apkSha256": "$sha256",
-                                      "downloadUrl": "$baseUrl/redirect-apk"
-                                    }
-                                """.trimIndent().toByteArray(Charsets.UTF_8)
-                                sendResponse("200 OK", "application/json; charset=utf-8", jsonBody)
+                            when (manifestMode.get()) {
+                                "404" -> sendResponse("404 Not Found", "text/plain", ByteArray(0))
+                                "html" -> sendResponse("200 OK", "text/html", "<!DOCTYPE html><html></html>".toByteArray(Charsets.UTF_8))
+                                else -> {
+                                    val jsonBody = """
+                                        {
+                                          "tagName": "v1.4.0",
+                                          "versionCode": 5,
+                                          "versionName": "1.4.0",
+                                          "title": "MemberManage v1.4.0",
+                                          "publishedAt": "2026-12-23T08:00:00Z",
+                                          "releaseNotes": "- 新增功能\n- 性能优化",
+                                          "apkFileName": "MemberManage-v1.4.0-release.apk",
+                                          "apkSize": ${apkBytes.size},
+                                          "apkSha256": "$sha256",
+                                          "downloadUrl": "$baseUrl/redirect-apk"
+                                        }
+                                    """.trimIndent().toByteArray(Charsets.UTF_8)
+                                    sendResponse("200 OK", "application/json; charset=utf-8", jsonBody)
+                                }
                             }
                         }
                         "/api-latest" -> {
@@ -233,6 +235,21 @@ class AppUpdateClientTest {
             val apiFallbackUpdate = client.fetchLatestUpdate("1.3.0", 4, useMirror = false, mirrorPrefix = "")
             assertTrue(apiFallbackUpdate.hasNewVersion)
             assertEquals("1.5.0", apiFallbackUpdate.versionName)
+
+            // Verify HTML interstitial response produces clear error instead of raw JSON exception
+            manifestMode.set("html")
+            val badApiClient = AppUpdateClient(
+                manifestUrl = "$baseUrl/latest.json",
+                apiUrl = "$baseUrl/not-found",
+                releasesPageUrl = "$baseUrl/releases"
+            )
+            var htmlMessage = ""
+            try {
+                badApiClient.fetchLatestUpdate("1.3.0", 4, useMirror = false, mirrorPrefix = "")
+            } catch (e: Exception) {
+                htmlMessage = e.message.orEmpty()
+            }
+            assertTrue(htmlMessage.contains("非 JSON"))
         } finally {
             running.set(false)
             runCatching { serverSocket.close() }

@@ -30,8 +30,8 @@ class AppUpdateClient(
             "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
 
         private const val MAX_REDIRECTS = 5
-        private const val CONNECT_TIMEOUT_MS = 10_000
-        private const val READ_TIMEOUT_MS = 15_000
+        private const val CONNECT_TIMEOUT_MS = 8_000
+        private const val READ_TIMEOUT_MS = 12_000
     }
 
     fun fetchLatestUpdate(
@@ -53,7 +53,8 @@ class AppUpdateClient(
         manifestAttempt.onSuccess { return it }
 
         val manifestError = manifestAttempt.exceptionOrNull()
-        // Fallback to GitHub REST API when latest.json does not exist yet (404) or manifest fails directly.
+        // Fallback to GitHub REST API when latest.json does not exist yet (404),
+        // or try direct GitHub when mirror fails cleanly.
         if (manifestError is HttpStatusException && manifestError.statusCode == 404) {
             val rawApi = fetchText(apiUrl, acceptHeader = "application/vnd.github+json")
             return UpdateJsonParser.parseGitHubReleaseApi(
@@ -64,18 +65,28 @@ class AppUpdateClient(
             )
         }
 
-        // If mirror is enabled and manifest fetch still failed for any reason, try GitHub API once before failing.
-        if (!useMirror) {
-            val apiFallback = runCatching {
-                val rawApi = fetchText(apiUrl, acceptHeader = "application/vnd.github+json")
-                UpdateJsonParser.parseGitHubReleaseApi(
-                    rawJson = rawApi,
+        val apiFallback = runCatching {
+            val rawApi = fetchText(apiUrl, acceptHeader = "application/vnd.github+json")
+            UpdateJsonParser.parseGitHubReleaseApi(
+                rawJson = rawApi,
+                localVersionName = localVersionName,
+                localVersionCode = localVersionCode,
+                fallbackHtmlUrl = releasesPageUrl
+            )
+        }
+        apiFallback.onSuccess { return it }
+
+        if (useMirror) {
+            val directManifestFallback = runCatching {
+                val raw = fetchText(manifestUrl, acceptHeader = "application/json")
+                UpdateJsonParser.parseManifest(
+                    rawJson = raw,
                     localVersionName = localVersionName,
                     localVersionCode = localVersionCode,
-                    fallbackHtmlUrl = releasesPageUrl
+                    defaultHtmlUrl = releasesPageUrl
                 )
             }
-            apiFallback.onSuccess { return it }
+            directManifestFallback.onSuccess { return it }
         }
 
         throw manifestError ?: IOException("检查更新失败")
@@ -174,7 +185,11 @@ class AppUpdateClient(
     private fun fetchText(urlString: String, acceptHeader: String): String {
         val conn = openConnectionWithRedirects(urlString, acceptHeader)
         try {
-            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            if (text.trimStart().startsWith("<")) {
+                throw IOException("返回了非 JSON 网页内容（可能受代理拦截或网络认证页影响）")
+            }
+            return text
         } finally {
             conn.disconnect()
         }

@@ -108,12 +108,10 @@ object VersionComparator {
 }
 
 object MirrorUrlHelper {
-    const val DEFAULT_MIRROR_PREFIX = "https://ghfast.top/"
+    const val DEFAULT_MIRROR_PREFIX = "https://gh-proxy.com/"
 
     val PRESET_MIRRORS = listOf(
-        "https://ghfast.top/",
-        "https://gh-proxy.com/",
-        "https://ghproxy.net/"
+        "https://gh-proxy.com/"
     )
 
     fun normalizePrefix(raw: String): String {
