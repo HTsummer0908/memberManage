@@ -15,6 +15,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -23,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -64,6 +66,7 @@ fun ManualConsumeScreen(
         )
     }
     var showMemberSheet by remember { mutableStateOf(false) }
+    var showConfirmDialog by remember { mutableStateOf(false) }
     var amountInput by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
 
@@ -202,11 +205,7 @@ fun ManualConsumeScreen(
                     parsedAmountCents != null &&
                     parsedAmountCents > 0L
                 Button(
-                    onClick = {
-                        val member = selectedMember ?: return@Button
-                        val amt = parsedAmountCents ?: return@Button
-                        onConfirm(member.id, amt, paymentMode, note)
-                    },
+                    onClick = { showConfirmDialog = true },
                     enabled = canSubmit,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().height(50.dp)
@@ -233,6 +232,44 @@ fun ManualConsumeScreen(
             consumeCounts = consumeCounts,
             onSelect = { m -> selectedMemberId = m.id },
             onDismiss = { showMemberSheet = false }
+        )
+    }
+
+    if (showConfirmDialog && selectedMember != null && parsedAmountCents != null) {
+        val afterBalance = selectedMember.balanceCents - parsedAmountCents
+        AlertDialog(
+            onDismissRequest = { showConfirmDialog = false },
+            title = { Text("确认消费入账", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("客户：${selectedMember.name}", fontWeight = FontWeight.SemiBold)
+                    Text("消费金额：${Formatters.formatCents(parsedAmountCents)}")
+                    Text(
+                        text = if (paymentMode == PaymentMode.DIRECT_PAY) {
+                            "结算方式：当场现结（不扣余额）"
+                        } else {
+                            "结算方式：扣会员余额（${Formatters.formatCents(selectedMember.balanceCents)} → ${Formatters.formatCents(afterBalance)}）"
+                        },
+                        color = if (paymentMode != PaymentMode.DIRECT_PAY && afterBalance < 0L) ArrearsRed else MaterialTheme.colorScheme.onSurface
+                    )
+                    if (note.isNotBlank()) {
+                        Text("说明：${note.trim()}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showConfirmDialog = false
+                        onConfirm(selectedMember.id, parsedAmountCents, paymentMode, note)
+                    }
+                ) {
+                    Text("确认入账", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmDialog = false }) { Text("返回修改") }
+            }
         )
     }
 }

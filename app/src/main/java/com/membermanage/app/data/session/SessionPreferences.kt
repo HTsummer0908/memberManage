@@ -27,6 +27,7 @@ class SessionPreferences(private val context: Context) {
     private val keyUpdateMirrorPrefix = stringPreferencesKey("update_mirror_prefix")
     private val keyIgnoredUpdateVersion = stringPreferencesKey("update_ignored_version")
     private val keyLastSilentCheckAt = longPreferencesKey("update_last_silent_check_at")
+    private val keyLastAutoBackupDate = stringPreferencesKey("last_auto_backup_date")
 
     val currentAccountId: Flow<Long?> = context.dataStore.data.map { prefs ->
         val id = prefs[keyAccountId]
@@ -58,6 +59,16 @@ class SessionPreferences(private val context: Context) {
             ignoredVersion = prefs[keyIgnoredUpdateVersion] ?: "",
             lastSilentCheckAt = prefs[keyLastSilentCheckAt] ?: 0L
         )
+    }
+
+    val lastAutoBackupDate: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[keyLastAutoBackupDate] ?: ""
+    }
+
+    suspend fun setLastAutoBackupDate(dateKey: String) {
+        context.dataStore.edit { prefs ->
+            prefs[keyLastAutoBackupDate] = dateKey.trim()
+        }
     }
 
     suspend fun setCurrentAccountId(accountId: Long?) {

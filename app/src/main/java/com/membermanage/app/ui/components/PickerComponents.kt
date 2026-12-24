@@ -44,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimeInput
+import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
@@ -348,42 +349,72 @@ fun SelectorTriggerRow(
     }
 }
 
+internal fun calculateLoopingScrollTarget(
+    currentVirtualIndex: Int,
+    valuesSize: Int,
+    targetRealIndex: Int,
+    virtualCount: Int
+): Int {
+    if (valuesSize <= 0 || virtualCount <= 0) return 0
+    val safeTargetReal = ((targetRealIndex % valuesSize) + valuesSize) % valuesSize
+    val currentReal = ((currentVirtualIndex % valuesSize) + valuesSize) % valuesSize
+    var delta = safeTargetReal - currentReal
+    if (delta > valuesSize / 2) delta -= valuesSize
+    if (delta < -valuesSize / 2) delta += valuesSize
+    val candidate = currentVirtualIndex + delta
+    return if (candidate in 0 until virtualCount) {
+        candidate
+    } else {
+        val midBlockStart = (virtualCount / (2 * valuesSize)) * valuesSize
+        (midBlockStart + safeTargetReal).coerceIn(0, virtualCount - 1)
+    }
+}
+
 @Composable
 fun WheelColumnPicker(
     values: List<Int>,
     selectedValue: Int,
     onValueChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    looping: Boolean = true,
     labelFormatter: (Int) -> String = { "%02d".format(it) },
     unitSuffix: String = ""
 ) {
+    if (values.isEmpty()) return
     val itemHeight = 40.dp
-    val initialIndex = values.indexOf(selectedValue).coerceAtLeast(0)
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
+    val size = values.size
+    val canLoop = looping && size > 1
+    val virtualCount = if (canLoop) size * 1000 else size
+    val midBlockStart = if (canLoop) (virtualCount / (2 * size)) * size else 0
+    val initialRealIndex = values.indexOf(selectedValue).coerceAtLeast(0)
+    val initialVirtualIndex = (midBlockStart + initialRealIndex).coerceIn(0, virtualCount - 1)
+
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialVirtualIndex)
     val flingBehavior = rememberSnapFlingBehavior(lazyListState = listState)
     val scope = rememberCoroutineScope()
     var isProgrammaticScroll by remember { mutableStateOf(false) }
 
-    val centeredIndex by remember(values) {
+    val centeredVirtualIndex by remember(values, canLoop) {
         derivedStateOf {
             val layoutInfo = listState.layoutInfo
             val visible = layoutInfo.visibleItemsInfo
             if (visible.isEmpty()) {
-                initialIndex
+                initialVirtualIndex
             } else {
                 val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2
                 visible.minByOrNull { abs((it.offset + it.size / 2) - viewportCenter) }?.index
-                    ?.coerceIn(0, values.lastIndex) ?: initialIndex
+                    ?.coerceIn(0, virtualCount - 1) ?: initialVirtualIndex
             }
         }
     }
 
-    LaunchedEffect(values) {
-        snapshotFlow { centeredIndex }
+    LaunchedEffect(values, canLoop) {
+        snapshotFlow { centeredVirtualIndex }
             .distinctUntilChanged()
-            .collect { idx ->
-                if (!isProgrammaticScroll && idx in values.indices) {
-                    val v = values[idx]
+            .collect { vIdx ->
+                if (!isProgrammaticScroll) {
+                    val realIdx = vIdx % size
+                    val v = values[realIdx]
                     if (v != selectedValue) {
                         onValueChange(v)
                     }
@@ -391,14 +422,22 @@ fun WheelColumnPicker(
             }
     }
 
-    LaunchedEffect(selectedValue, values) {
-        val targetIdx = values.indexOf(selectedValue)
-        if (targetIdx >= 0 && centeredIndex != targetIdx && !listState.isScrollInProgress) {
-            isProgrammaticScroll = true
-            try {
-                listState.animateScrollToItem(targetIdx)
-            } finally {
-                isProgrammaticScroll = false
+    LaunchedEffect(selectedValue, values, canLoop) {
+        val targetRealIdx = values.indexOf(selectedValue)
+        if (targetRealIdx >= 0 && !listState.isScrollInProgress) {
+            val currentRealIdx = centeredVirtualIndex % size
+            if (currentRealIdx != targetRealIdx) {
+                val targetVirtual = if (canLoop) {
+                    calculateLoopingScrollTarget(centeredVirtualIndex, size, targetRealIdx, virtualCount)
+                } else {
+                    targetRealIdx
+                }
+                isProgrammaticScroll = true
+                try {
+                    listState.animateScrollToItem(targetVirtual)
+                } finally {
+                    isProgrammaticScroll = false
+                }
             }
         }
     }
@@ -423,9 +462,9 @@ fun WheelColumnPicker(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.fillMaxWidth()
         ) {
-            items(values.size) { index ->
-                val v = values[index]
-                val isCenter = index == centeredIndex
+            items(virtualCount) { virtualIndex ->
+                val v = values[virtualIndex % size]
+                val isCenter = virtualIndex == centeredVirtualIndex
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -435,7 +474,7 @@ fun WheelColumnPicker(
                             scope.launch {
                                 isProgrammaticScroll = true
                                 try {
-                                    listState.animateScrollToItem(index)
+                                    listState.animateScrollToItem(virtualIndex)
                                 } finally {
                                     isProgrammaticScroll = false
                                 }
@@ -465,24 +504,18 @@ fun WheelColumnPicker(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun WheelTimePickerDialog(
+fun ClockTimePickerDialog(
     initialTime: LocalTime,
     title: String = "选择时间",
     onDismiss: () -> Unit,
     onConfirm: (LocalTime) -> Unit
 ) {
-    var hour by remember(initialTime) { mutableIntStateOf(initialTime.hour) }
-    var minute by remember(initialTime) { mutableIntStateOf(initialTime.minute) }
-    var useKeyboardInput by remember { mutableStateOf(false) }
-
-    val inputState = rememberTimePickerState(
-        initialHour = hour,
-        initialMinute = minute,
+    val state = rememberTimePickerState(
+        initialHour = initialTime.hour,
+        initialMinute = initialTime.minute,
         is24Hour = true
     )
-
-    val hoursList = remember { (0..23).toList() }
-    val minutesList = remember { (0..59).toList() }
+    var useKeyboardInput by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -493,110 +526,28 @@ fun WheelTimePickerDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(title, fontWeight = FontWeight.Bold)
-                IconButton(
-                    onClick = {
-                        if (useKeyboardInput) {
-                            hour = inputState.hour
-                            minute = inputState.minute
-                        } else {
-                            inputState.hour = hour
-                            inputState.minute = minute
-                        }
-                        useKeyboardInput = !useKeyboardInput
-                    }
-                ) {
+                IconButton(onClick = { useKeyboardInput = !useKeyboardInput }) {
                     Icon(
                         imageVector = if (useKeyboardInput) Icons.Default.Schedule else Icons.Default.Keyboard,
-                        contentDescription = if (useKeyboardInput) "切换滚轮" else "切换键盘输入"
+                        contentDescription = if (useKeyboardInput) "切换时间圆盘" else "切换键盘输入"
                     )
                 }
             }
         },
         text = {
-            if (useKeyboardInput) {
-                Box(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    TimeInput(state = inputState)
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        WheelColumnPicker(
-                            values = hoursList,
-                            selectedValue = hour,
-                            onValueChange = { hour = it },
-                            unitSuffix = "时",
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = ":",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        WheelColumnPicker(
-                            values = minutesList,
-                            selectedValue = minute,
-                            onValueChange = { minute = it },
-                            unitSuffix = "分",
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        listOf(0, 15, 30, 45).forEach { qMin ->
-                            val selected = minute == qMin
-                            Surface(
-                                onClick = { minute = qMin },
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(vertical = 8.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = ":%02d".format(qMin),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                if (useKeyboardInput) {
+                    TimeInput(state = state)
+                } else {
+                    TimePicker(state = state)
                 }
             }
         },
         confirmButton = {
-            TextButton(
-                onClick = {
-                    val result = if (useKeyboardInput) {
-                        LocalTime.of(inputState.hour, inputState.minute)
-                    } else {
-                        LocalTime.of(hour, minute)
-                    }
-                    onConfirm(result)
-                }
-            ) {
+            TextButton(onClick = { onConfirm(LocalTime.of(state.hour, state.minute)) }) {
                 Text("确定")
             }
         },
@@ -609,10 +560,27 @@ fun WheelTimePickerDialog(
 }
 
 @Composable
+fun WheelTimePickerDialog(
+    initialTime: LocalTime,
+    title: String = "选择时间",
+    onDismiss: () -> Unit,
+    onConfirm: (LocalTime) -> Unit
+) {
+    ClockTimePickerDialog(
+        initialTime = initialTime,
+        title = title,
+        onDismiss = onDismiss,
+        onConfirm = onConfirm
+    )
+}
+
+@Composable
 fun DurationWheelPickerDialog(
     initialHours: Int,
     initialMinutes: Int,
     startTime: LocalDateTime,
+    title: String = "设置游玩时长",
+    previewLabelPrefix: String = "将设置结束时间为 ",
     onDismiss: () -> Unit,
     onConfirm: (hours: Int, minutes: Int) -> Unit
 ) {
@@ -631,9 +599,14 @@ fun DurationWheelPickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("设置游玩时长", fontWeight = FontWeight.Bold) },
+        title = { Text(title, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "支持上下循环滑动（0~24 时 / 0~59 分首尾衔接）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -646,6 +619,7 @@ fun DurationWheelPickerDialog(
                             hours = newH
                             if (newH == 24) minutes = 0
                         },
+                        looping = true,
                         labelFormatter = { it.toString() },
                         unitSuffix = "小时",
                         modifier = Modifier.weight(1f)
@@ -656,6 +630,7 @@ fun DurationWheelPickerDialog(
                         onValueChange = { newM ->
                             minutes = if (hours == 24) 0 else newM
                         },
+                        looping = true,
                         labelFormatter = { "%02d".format(it) },
                         unitSuffix = "分钟",
                         modifier = Modifier.weight(1f)
@@ -672,7 +647,7 @@ fun DurationWheelPickerDialog(
                             text = if (totalMinutes > 0) {
                                 "时长：${Formatters.formatDuration(totalMinutes)}"
                             } else {
-                                "请选择大于 0 的游玩时长"
+                                "请选择大于 0 的时长"
                             },
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
@@ -681,7 +656,7 @@ fun DurationWheelPickerDialog(
                         if (totalMinutes > 0) {
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "将设置结束时间为 ${previewEnd.format(fmt)}",
+                                text = "$previewLabelPrefix${previewEnd.format(fmt)}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

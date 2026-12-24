@@ -159,7 +159,7 @@ object SummaryCalculator {
         val filtered = transactions.filter { item ->
             val tx = item.transaction
             val bizTime = effectiveTimeMillis(tx)
-            !tx.isVoided &&
+            !tx.isVoided && !tx.isDeleted &&
                 (startMillis == null || bizTime >= startMillis) &&
                 (endMillis == null || bizTime <= endMillis)
         }
@@ -265,7 +265,7 @@ object SummaryCalculator {
         val filtered = transactions.filter { item ->
             val tx = item.transaction
             val bizTime = effectiveTimeMillis(tx)
-            !tx.isVoided &&
+            !tx.isVoided && !tx.isDeleted &&
                 tx.memberId == member.id &&
                 (startMillis == null || bizTime >= startMillis) &&
                 (endMillis == null || bizTime <= endMillis)
@@ -323,7 +323,7 @@ object SummaryCalculator {
 
         val activeTxs = transactions.asSequence()
             .map { it.transaction }
-            .filter { !it.isVoided }
+            .filter { !it.isVoided && !it.isDeleted }
             .toList()
 
         val points: List<ChartPoint> = when (period) {
@@ -414,7 +414,7 @@ object SummaryCalculator {
         val counts = mutableMapOf<Long, Int>()
         for (item in transactions) {
             val tx = item.transaction
-            if (!tx.isVoided &&
+            if (!tx.isVoided && !tx.isDeleted &&
                 (tx.type == TransactionType.PLAY_CONSUME || tx.type == TransactionType.MANUAL_CONSUME)
             ) {
                 counts[tx.memberId] = (counts[tx.memberId] ?: 0) + 1

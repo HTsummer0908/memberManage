@@ -24,15 +24,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -70,6 +73,7 @@ import com.membermanage.app.data.local.entity.BillingConfigWithRules
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
 import com.membermanage.app.data.local.entity.GameTagEntity
 import com.membermanage.app.data.local.entity.hasPassword
+import com.membermanage.app.domain.billing.QuickDurationPresets
 import com.membermanage.app.domain.update.AppUpdateInfo
 import com.membermanage.app.ui.components.LedgerCard
 import com.membermanage.app.ui.theme.ArrearsRed
@@ -87,12 +91,19 @@ fun SettingsScreen(
     billingConfigs: List<BillingConfigWithRules>,
     customerSources: List<CustomerSourceEntity>,
     gameTags: List<GameTagEntity>,
+    quickDurations: List<Int>,
+    deletedCount: Int,
+    autoBackupCount: Int,
+    lastAutoBackupDate: String,
     currentVersionName: String,
     availableUpdate: AppUpdateInfo?,
     hasUpdateBadge: Boolean,
     onNavigateToBillingConfigs: () -> Unit,
+    onNavigateToQuickDurations: () -> Unit,
     onNavigateToCustomerSources: () -> Unit,
     onNavigateToGameTags: () -> Unit,
+    onNavigateToDeletedTransactions: () -> Unit,
+    onNavigateToAutoBackups: () -> Unit,
     onCheckUpdate: () -> Unit,
     onStartTutorial: () -> Unit,
     onUpdateDisplayName: (String) -> Unit,
@@ -207,6 +218,13 @@ fun SettingsScreen(
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         SettingsActionRow(
+                            icon = Icons.Default.Timer,
+                            title = "快捷时长选项",
+                            subtitle = QuickDurationPresets.formatSummary(quickDurations),
+                            onClick = onNavigateToQuickDurations
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        SettingsActionRow(
                             icon = Icons.Default.Label,
                             title = "客户来源",
                             subtitle = customerSources.joinToString(" · ") { it.name }.ifEmpty { "未配置" },
@@ -227,6 +245,17 @@ fun SettingsScreen(
                 LedgerCard {
                     Column {
                         SettingsActionRow(
+                            icon = Icons.Default.History,
+                            title = "自动离线备份",
+                            subtitle = if (lastAutoBackupDate.isNotBlank()) {
+                                "每日首次打开自动备份 · 已保留 $autoBackupCount/3 份（最近 $lastAutoBackupDate）"
+                            } else {
+                                "每日首次打开自动备份 · 仅保留最近 3 份"
+                            },
+                            onClick = onNavigateToAutoBackups
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        SettingsActionRow(
                             icon = Icons.Default.Download,
                             title = "导出 JSON 备份",
                             subtitle = "",
@@ -243,6 +272,14 @@ fun SettingsScreen(
                             onClick = {
                                 importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                             }
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        SettingsActionRow(
+                            icon = Icons.Default.DeleteSweep,
+                            title = "已删除账单",
+                            subtitle = if (deletedCount > 0) "已保留 $deletedCount 条已撤销并删除的记录" else "暂无已删除账单",
+                            badgeText = if (deletedCount > 0) "$deletedCount" else null,
+                            onClick = onNavigateToDeletedTransactions
                         )
                     }
                 }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -24,6 +25,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -61,6 +63,7 @@ fun RechargeScreen(
         )
     }
     var showMemberSheet by remember { mutableStateOf(false) }
+    var showConfirmDialog by remember { mutableStateOf(false) }
     var amountInput by remember { mutableStateOf("") }
     var giftInput by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
@@ -244,12 +247,7 @@ fun RechargeScreen(
                     parsedGiftCents != null &&
                     parsedGiftCents >= 0L
                 Button(
-                    onClick = {
-                        val member = selectedMember ?: return@Button
-                        val amt = parsedAmountCents ?: return@Button
-                        val gift = parsedGiftCents ?: return@Button
-                        onConfirm(member.id, amt, gift, note)
-                    },
+                    onClick = { showConfirmDialog = true },
                     enabled = canSubmit,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().height(50.dp)
@@ -275,6 +273,40 @@ fun RechargeScreen(
             consumeCounts = consumeCounts,
             onSelect = { m -> selectedMemberId = m.id },
             onDismiss = { showMemberSheet = false }
+        )
+    }
+
+    if (showConfirmDialog && selectedMember != null && parsedAmountCents != null && parsedGiftCents != null) {
+        val afterBalance = selectedMember.balanceCents + parsedAmountCents + parsedGiftCents
+        AlertDialog(
+            onDismissRequest = { showConfirmDialog = false },
+            title = { Text("确认充值入账", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("成员：${selectedMember.name}", fontWeight = FontWeight.SemiBold)
+                    Text("实充金额：${Formatters.formatCents(parsedAmountCents)}")
+                    if (parsedGiftCents > 0L) {
+                        Text("赠送金额：${Formatters.formatCents(parsedGiftCents)}", color = IncomeGreen)
+                    }
+                    Text("余额变化：${Formatters.formatCents(selectedMember.balanceCents)} → ${Formatters.formatCents(afterBalance)}")
+                    if (note.isNotBlank()) {
+                        Text("备注：${note.trim()}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showConfirmDialog = false
+                        onConfirm(selectedMember.id, parsedAmountCents, parsedGiftCents, note)
+                    }
+                ) {
+                    Text("确认充值", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmDialog = false }) { Text("返回修改") }
+            }
         )
     }
 }

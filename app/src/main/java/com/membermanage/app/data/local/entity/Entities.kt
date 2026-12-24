@@ -35,8 +35,13 @@ data class AccountEntity(
     val salt: String,
     @ColumnInfo(name = "password_hint") val passwordHint: String = "",
     @ColumnInfo(name = "display_name") val displayName: String,
-    @ColumnInfo(name = "created_at") val createdAt: Long
-)
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+    @ColumnInfo(name = "quick_durations_csv") val quickDurationsCsv: String = DEFAULT_QUICK_DURATIONS_CSV
+) {
+    companion object {
+        const val DEFAULT_QUICK_DURATIONS_CSV = "30,60,90,120,180"
+    }
+}
 
 val AccountEntity.hasPassword: Boolean
     get() = passwordHash.isNotEmpty()
@@ -165,7 +170,12 @@ data class TransactionEntity(
     @ColumnInfo(name = "fee_breakdown_json") val feeBreakdownJson: String = "",
     val note: String = "",
     @ColumnInfo(name = "is_voided") val isVoided: Boolean = false,
-    @ColumnInfo(name = "created_at") val createdAt: Long
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+    @ColumnInfo(name = "is_deleted") val isDeleted: Boolean = false,
+    @ColumnInfo(name = "deleted_at") val deletedAt: Long? = null,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long? = null,
+    @ColumnInfo(name = "config_id") val configId: Long? = null,
+    @ColumnInfo(name = "selected_addon_names_json") val selectedAddonNamesJson: String = ""
 )
 
 @Entity(

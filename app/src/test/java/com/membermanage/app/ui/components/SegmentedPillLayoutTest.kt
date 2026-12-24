@@ -43,4 +43,15 @@ class SegmentedPillLayoutTest {
         assertEquals(200 to 80, clampedEnd)
         assertTrue(clampedEnd.first + clampedEnd.second <= total)
     }
+
+    @Test
+    fun calculateLoopingScrollTarget_wrapsViaShortestPath() {
+        // 60-minute wheel with virtualCount = 60000, currently at block 500 minute 59 (30059)
+        assertEquals(30060, calculateLoopingScrollTarget(30059, 60, 0, 60000))
+        // Currently at block 500 minute 0 (30000), targeting 59 wraps backward by 1
+        assertEquals(29999, calculateLoopingScrollTarget(30000, 60, 59, 60000))
+        // 25-value hour wheel (0..24), wrapping 24 -> 0 takes +1 step
+        assertEquals(12525, calculateLoopingScrollTarget(12524, 25, 0, 25000))
+        assertEquals(12499, calculateLoopingScrollTarget(12500, 25, 24, 25000))
+    }
 }

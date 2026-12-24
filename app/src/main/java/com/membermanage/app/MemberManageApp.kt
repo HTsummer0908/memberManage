@@ -1,6 +1,7 @@
 package com.membermanage.app
 
 import android.app.Application
+import com.membermanage.app.data.backup.AutoBackupManager
 import com.membermanage.app.data.backup.BackupManager
 import com.membermanage.app.data.local.AppDatabase
 import com.membermanage.app.data.repository.AccountRepository
@@ -22,6 +23,7 @@ class AppContainer(application: Application) {
     val billingRepository: BillingRepository = BillingRepository(database)
     val transactionRepository: TransactionRepository = TransactionRepository(database)
     val backupManager: BackupManager = BackupManager(database)
+    val autoBackupManager: AutoBackupManager = AutoBackupManager(application, database, backupManager, sessionPreferences)
     val appUpdateManager: AppUpdateManager = AppUpdateManager(application)
 }
 

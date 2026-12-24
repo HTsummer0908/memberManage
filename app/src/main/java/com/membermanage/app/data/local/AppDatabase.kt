@@ -32,7 +32,7 @@ import com.membermanage.app.data.local.entity.TransactionEntity
         BillingAddonEntity::class,
         TransactionEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -119,13 +119,24 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE accounts ADD COLUMN quick_durations_csv TEXT NOT NULL DEFAULT '30,60,90,120,180'")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN deleted_at INTEGER")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN updated_at INTEGER")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN config_id INTEGER")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN selected_addon_names_json TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun create(context: Context): AppDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 AppDatabase::class.java,
                 "member_manage.db"
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
         }
     }

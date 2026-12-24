@@ -13,6 +13,7 @@ import com.membermanage.app.data.local.entity.PaymentMode
 import com.membermanage.app.data.local.entity.PriceRuleEntity
 import com.membermanage.app.data.local.entity.TransactionEntity
 import com.membermanage.app.data.repository.PasswordCodec
+import com.membermanage.app.domain.billing.QuickDurationPresets
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -37,7 +38,7 @@ data class BackupGameTag(
 @Serializable
 data class AccountBackupPayload(
     val schemaVersion: Int = 2,
-    val formatRevision: Int = 4,
+    val formatRevision: Int = 5,
     val exportedAt: Long,
     val accountUsername: String,
     val accountDisplayName: String,
@@ -45,7 +46,8 @@ data class AccountBackupPayload(
     val billingConfigs: List<BackupBillingConfig>,
     val transactions: List<BackupTransaction>,
     val customerSources: List<BackupCustomerSource> = emptyList(),
-    val gameTags: List<BackupGameTag> = emptyList()
+    val gameTags: List<BackupGameTag> = emptyList(),
+    val quickDurations: List<Int> = QuickDurationPresets.DEFAULT_MINUTES
 )
 
 @Serializable
@@ -115,7 +117,12 @@ data class BackupTransaction(
     val feeBreakdownJson: String = "",
     val note: String = "",
     val isVoided: Boolean = false,
-    val createdAt: Long
+    val createdAt: Long,
+    val isDeleted: Boolean = false,
+    val deletedAt: Long? = null,
+    val updatedAt: Long? = null,
+    val configId: Long? = null,
+    val selectedAddonNamesJson: String = ""
 )
 
 data class BackupPreviewInfo(
@@ -157,7 +164,7 @@ class BackupManager(private val db: AppDatabase) {
         }
     }
 
-    suspend fun exportAccountJson(accountId: Long): Result<String> {
+    suspend fun exportAccountPayload(accountId: Long): Result<AccountBackupPayload> {
         return runCatching {
             val account = db.accountDao().getAccountById(accountId)
                 ?: throw IllegalArgumentException("账号不存在")
@@ -167,9 +174,9 @@ class BackupManager(private val db: AppDatabase) {
             val sources = db.customerSourceDao().getSourcesOnce(accountId)
             val gameTags = db.gameTagDao().getGameTagsOnce(accountId)
 
-            val payload = AccountBackupPayload(
+            AccountBackupPayload(
                 schemaVersion = 2,
-                formatRevision = 4,
+                formatRevision = 5,
                 exportedAt = System.currentTimeMillis(),
                 accountUsername = account.username,
                 accountDisplayName = account.displayName,
@@ -238,7 +245,12 @@ class BackupManager(private val db: AppDatabase) {
                         feeBreakdownJson = t.feeBreakdownJson,
                         note = t.note,
                         isVoided = t.isVoided,
-                        createdAt = t.createdAt
+                        createdAt = t.createdAt,
+                        isDeleted = t.isDeleted,
+                        deletedAt = t.deletedAt,
+                        updatedAt = t.updatedAt,
+                        configId = t.configId,
+                        selectedAddonNamesJson = t.selectedAddonNamesJson
                     )
                 },
                 customerSources = sources.map { s ->
@@ -246,10 +258,28 @@ class BackupManager(private val db: AppDatabase) {
                 },
                 gameTags = gameTags.map { g ->
                     BackupGameTag(name = g.name, sortOrder = g.sortOrder)
-                }
+                },
+                quickDurations = QuickDurationPresets.parseCsv(account.quickDurationsCsv)
             )
-            json.encodeToString(payload)
         }
+    }
+
+    suspend fun exportAccountJson(accountId: Long): Result<String> {
+        return exportAccountPayload(accountId).map { json.encodeToString(it) }
+    }
+
+    fun inspectPayloadSummary(payload: AccountBackupPayload): BackupPreviewInfo {
+        return BackupPreviewInfo(
+            accountUsername = payload.accountUsername,
+            accountDisplayName = payload.accountDisplayName,
+            exportedAt = payload.exportedAt,
+            schemaVersion = payload.schemaVersion,
+            formatRevision = payload.formatRevision,
+            memberCount = payload.members.size,
+            configCount = payload.billingConfigs.size,
+            addonCount = payload.billingConfigs.sumOf { it.addons.size },
+            transactionCount = payload.transactions.size
+        )
     }
 
     private fun decodeAndValidatePayload(rawJson: String): AccountBackupPayload {
@@ -333,6 +363,12 @@ class BackupManager(private val db: AppDatabase) {
         sourceDao.deleteAllForAccount(accountId)
         gameTagDao.deleteAllForAccount(accountId)
 
+        db.accountDao().getAccountById(accountId)?.let { account ->
+            db.accountDao().update(
+                account.copy(quickDurationsCsv = QuickDurationPresets.toCsv(payload.quickDurations))
+            )
+        }
+
         val sourceEntities = if (payload.customerSources.isEmpty()) {
             listOf(
                 CustomerSourceEntity(accountId = accountId, name = "闲鱼", sortOrder = 0),
@@ -384,6 +420,7 @@ class BackupManager(private val db: AppDatabase) {
             memberIdMap[m.originalId] = newMemberId
         }
 
+        val configIdMap = mutableMapOf<Long, Long>()
         var restoredAddons = 0
         if (payload.billingConfigs.isEmpty()) {
             billingDao.insertConfig(
@@ -411,6 +448,7 @@ class BackupManager(private val db: AppDatabase) {
                         createdAt = cfg.createdAt
                     )
                 )
+                configIdMap[cfg.originalId] = newConfigId
                 if (cfg.rules.isNotEmpty()) {
                     billingDao.insertRules(
                         cfg.rules.map { r ->
@@ -450,6 +488,7 @@ class BackupManager(private val db: AppDatabase) {
         var restoredTxCount = 0
         for (t in payload.transactions) {
             val mappedMemberId = memberIdMap[t.originalMemberId] ?: continue
+            val mappedConfigId = t.configId?.let { configIdMap[it] }
             txDao.insert(
                 TransactionEntity(
                     accountId = accountId,
@@ -468,7 +507,12 @@ class BackupManager(private val db: AppDatabase) {
                     feeBreakdownJson = t.feeBreakdownJson,
                     note = t.note,
                     isVoided = t.isVoided,
-                    createdAt = t.createdAt
+                    createdAt = t.createdAt,
+                    isDeleted = t.isDeleted,
+                    deletedAt = t.deletedAt,
+                    updatedAt = t.updatedAt,
+                    configId = mappedConfigId,
+                    selectedAddonNamesJson = t.selectedAddonNamesJson
                 )
             )
             restoredTxCount++

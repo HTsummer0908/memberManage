@@ -62,6 +62,7 @@ import com.membermanage.app.ui.components.SelectorTriggerRow
 import com.membermanage.app.ui.components.SimpleDatePickerDialog
 import com.membermanage.app.ui.components.StatusPill
 import com.membermanage.app.ui.components.TransactionCard
+import com.membermanage.app.ui.components.rememberCurrentTimeMillis
 import com.membermanage.app.ui.theme.ArrearsRed
 import com.membermanage.app.ui.theme.ExpenseOrange
 import com.membermanage.app.ui.theme.IncomeGreen
@@ -97,8 +98,12 @@ fun MemberDetailScreen(
         customerType: String
     ) -> Unit,
     onSetArchived: (memberId: Long, archived: Boolean) -> Unit,
-    onVoidTransaction: (Long) -> Unit
+    onVoidTransaction: (Long) -> Unit,
+    onDeleteTransaction: (Long) -> Unit,
+    onEditTransaction: (Long) -> Unit,
+    onQuickExtendTransaction: (TransactionWithMember) -> Unit
 ) {
+    val nowMillis = rememberCurrentTimeMillis()
     if (member == null) {
         Scaffold(
             topBar = {
@@ -419,7 +424,11 @@ fun MemberDetailScreen(
                     TransactionCard(
                         item = item,
                         showMemberName = false,
-                        onVoidClick = onVoidTransaction
+                        nowMillis = nowMillis,
+                        onVoidClick = onVoidTransaction,
+                        onDeleteClick = onDeleteTransaction,
+                        onEditClick = onEditTransaction,
+                        onQuickExtendClick = onQuickExtendTransaction
                     )
                 }
             }

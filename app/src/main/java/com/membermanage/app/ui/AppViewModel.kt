@@ -4,8 +4,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.membermanage.app.AppContainer
+import com.membermanage.app.data.backup.AccountBackupPayload
+import com.membermanage.app.data.backup.AutoBackupEntry
 import com.membermanage.app.data.backup.BackupPreviewInfo
 import com.membermanage.app.data.local.entity.AccountEntity
+import com.membermanage.app.domain.billing.QuickDurationPresets
 import com.membermanage.app.domain.update.AppUpdateInfo
 import com.membermanage.app.domain.update.UpdateDownloadState
 import com.membermanage.app.domain.update.UpdatePreferencesState
@@ -34,6 +37,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -238,6 +242,25 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
             if (id == null) flowOf(emptyList()) else container.transactionRepository.observeAllTransactions(id)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val deletedTransactions: StateFlow<List<TransactionWithMember>> = currentAccountId
+        .flatMapLatest { id ->
+            if (id == null) flowOf(emptyList()) else container.transactionRepository.observeDeletedTransactions(id)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val quickDurations: StateFlow<List<Int>> = currentAccount
+        .map { acc ->
+            if (acc == null) QuickDurationPresets.DEFAULT_MINUTES
+            else QuickDurationPresets.parseCsv(acc.quickDurationsCsv)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), QuickDurationPresets.DEFAULT_MINUTES)
+
+    val lastAutoBackupDate: StateFlow<String> = container.sessionPreferences.lastAutoBackupDate
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+    private val _autoBackups = MutableStateFlow<List<AutoBackupEntry>>(emptyList())
+    val autoBackups: StateFlow<List<AutoBackupEntry>> = _autoBackups
 
     val completedTutorialAccountIds: StateFlow<Set<Long>> =
         container.sessionPreferences.completedTutorialAccountIds
@@ -476,6 +499,8 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         finalAmountCents: Long,
         paymentMode: String = PaymentMode.BALANCE,
         note: String,
+        configId: Long? = null,
+        selectedAddonNames: List<String> = emptyList(),
         onSuccess: () -> Unit = {}
     ) {
         val accountId = requireAccountId() ?: return
@@ -492,7 +517,9 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
                     billingResult = billingResult,
                     finalAmountCents = finalAmountCents,
                     paymentMode = paymentMode,
-                    note = note
+                    note = note,
+                    configId = configId,
+                    selectedAddonNames = selectedAddonNames
                 )
                     .onSuccess {
                         _toastEvents.emit("游玩计费已记账")
@@ -518,6 +545,8 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         finalAmountCents: Long,
         paymentMode: String = PaymentMode.DIRECT_PAY,
         txNote: String,
+        configId: Long? = null,
+        selectedAddonNames: List<String> = emptyList(),
         onSuccess: () -> Unit = {}
     ) {
         val accountId = requireAccountId() ?: return
@@ -538,13 +567,87 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
                     billingResult = billingResult,
                     finalAmountCents = finalAmountCents,
                     paymentMode = paymentMode,
-                    txNote = txNote
+                    txNote = txNote,
+                    configId = configId,
+                    selectedAddonNames = selectedAddonNames
                 )
                     .onSuccess {
                         _toastEvents.emit("临时客游玩已记账")
                         onSuccess()
                     }
                     .onFailure { _toastEvents.emit(it.message ?: "记账失败") }
+            } finally {
+                _isSubmitting.value = false
+            }
+        }
+    }
+
+    fun updatePlayConsume(
+        txId: Long,
+        configId: Long?,
+        configName: String,
+        selectedAddonNames: List<String>,
+        startTimeMillis: Long,
+        endTimeMillis: Long,
+        billingResult: BillingResult,
+        finalAmountCents: Long,
+        paymentMode: String,
+        note: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        val accountId = requireAccountId() ?: return
+        if (_isSubmitting.value) return
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            try {
+                container.transactionRepository.updatePlayConsume(
+                    accountId = accountId,
+                    txId = txId,
+                    configId = configId,
+                    configName = configName,
+                    selectedAddonNames = selectedAddonNames,
+                    startTimeMillis = startTimeMillis,
+                    endTimeMillis = endTimeMillis,
+                    billingResult = billingResult,
+                    finalAmountCents = finalAmountCents,
+                    paymentMode = paymentMode,
+                    note = note
+                )
+                    .onSuccess {
+                        _toastEvents.emit("账单已修改并同步更新余额")
+                        onSuccess()
+                    }
+                    .onFailure { _toastEvents.emit(it.message ?: "修改账单失败") }
+            } finally {
+                _isSubmitting.value = false
+            }
+        }
+    }
+
+    fun extendPlayConsume(
+        txId: Long,
+        addMinutes: Int,
+        config: BillingConfigWithRules,
+        finalAmountOverrideCents: Long? = null,
+        onSuccess: () -> Unit = {}
+    ) {
+        val accountId = requireAccountId() ?: return
+        if (_isSubmitting.value) return
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            try {
+                container.transactionRepository.extendPlayConsume(
+                    accountId = accountId,
+                    txId = txId,
+                    addMinutes = addMinutes,
+                    config = config,
+                    finalAmountOverrideCents = finalAmountOverrideCents
+                )
+                    .onSuccess {
+                        _toastEvents.emit("已加时并同步更新账单")
+                        onSuccess()
+                    }
+                    .onFailure { _toastEvents.emit(it.message ?: "加时失败") }
             } finally {
                 _isSubmitting.value = false
             }
@@ -587,6 +690,58 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
             container.transactionRepository.voidTransaction(accountId, txId)
                 .onSuccess { _toastEvents.emit("已撤销该笔记录并同步更新统计") }
                 .onFailure { _toastEvents.emit(it.message ?: "撤销失败") }
+        }
+    }
+
+    fun deleteVoidedTransaction(txId: Long) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.transactionRepository.deleteVoidedTransaction(accountId, txId)
+                .onSuccess { _toastEvents.emit("已删除，仅可在「配置 → 已删除账单」中回看") }
+                .onFailure { _toastEvents.emit(it.message ?: "删除失败") }
+        }
+    }
+
+    fun addQuickDuration(minutes: Int) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            QuickDurationPresets.addPreset(quickDurations.value, minutes)
+                .fold(
+                    onSuccess = { updated ->
+                        container.accountRepository.updateQuickDurations(accountId, updated)
+                            .onSuccess {
+                                _toastEvents.emit("已添加快捷时长「${QuickDurationPresets.formatLabel(minutes)}」")
+                            }
+                            .onFailure { _toastEvents.emit(it.message ?: "保存失败") }
+                    },
+                    onFailure = { _toastEvents.emit(it.message ?: "添加失败") }
+                )
+        }
+    }
+
+    fun removeQuickDuration(minutes: Int) {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            QuickDurationPresets.removePreset(quickDurations.value, minutes)
+                .fold(
+                    onSuccess = { updated ->
+                        container.accountRepository.updateQuickDurations(accountId, updated)
+                            .onSuccess {
+                                _toastEvents.emit("已移除「${QuickDurationPresets.formatLabel(minutes)}」")
+                            }
+                            .onFailure { _toastEvents.emit(it.message ?: "保存失败") }
+                    },
+                    onFailure = { _toastEvents.emit(it.message ?: "移除失败") }
+                )
+        }
+    }
+
+    fun resetQuickDurations() {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.accountRepository.updateQuickDurations(accountId, QuickDurationPresets.DEFAULT_MINUTES)
+                .onSuccess { _toastEvents.emit("已恢复默认快捷时长选项") }
+                .onFailure { _toastEvents.emit(it.message ?: "恢复失败") }
         }
     }
 
@@ -712,6 +867,32 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
                 .onSuccess { msg -> _toastEvents.emit(msg) }
                 .onFailure { _toastEvents.emit("导入失败：${it.message ?: "格式无效"}") }
         }
+    }
+
+    fun maybeRunDailyAutoBackup() {
+        viewModelScope.launch {
+            container.autoBackupManager.runDailyBackupIfNeeded()
+            _autoBackups.value = container.autoBackupManager.listBackups()
+        }
+    }
+
+    fun refreshAutoBackups() {
+        viewModelScope.launch {
+            _autoBackups.value = container.autoBackupManager.listBackups()
+        }
+    }
+
+    fun encodeAutoBackupSingleAccountJson(payload: AccountBackupPayload): String {
+        return container.autoBackupManager.encodeSingleAccountJson(payload)
+    }
+
+    fun inspectBackupPayloadSummary(payload: AccountBackupPayload): BackupPreviewInfo {
+        return container.backupManager.inspectPayloadSummary(payload)
+    }
+
+    fun restoreAutoBackupAccount(payload: AccountBackupPayload) {
+        val raw = container.autoBackupManager.encodeSingleAccountJson(payload)
+        importBackupJson(raw)
     }
 
     fun notifyUser(message: String) {

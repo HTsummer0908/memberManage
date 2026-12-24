@@ -2,6 +2,7 @@ package com.membermanage.app.data.repository
 
 import androidx.room.withTransaction
 import com.membermanage.app.data.local.AppDatabase
+import com.membermanage.app.data.local.entity.BillingConfigWithRules
 import com.membermanage.app.data.local.entity.CustomerType
 import com.membermanage.app.data.local.entity.GameTagEntity
 import com.membermanage.app.data.local.entity.MemberEntity
@@ -9,7 +10,9 @@ import com.membermanage.app.data.local.entity.PaymentMode
 import com.membermanage.app.data.local.entity.TransactionEntity
 import com.membermanage.app.data.local.entity.TransactionType
 import com.membermanage.app.data.local.entity.TransactionWithMember
+import com.membermanage.app.domain.billing.BillingCalculator
 import com.membermanage.app.domain.billing.BillingResult
+import com.membermanage.app.domain.billing.PlayBillPolicy
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -25,6 +28,9 @@ class TransactionRepository(private val db: AppDatabase) {
 
     fun observeMemberTransactions(accountId: Long, memberId: Long): Flow<List<TransactionWithMember>> =
         txDao.observeMemberTransactions(accountId, memberId)
+
+    fun observeDeletedTransactions(accountId: Long): Flow<List<TransactionWithMember>> =
+        txDao.observeDeletedTransactionsWithMember(accountId)
 
     suspend fun recharge(
         accountId: Long,
@@ -78,7 +84,9 @@ class TransactionRepository(private val db: AppDatabase) {
         billingResult: BillingResult,
         finalAmountCents: Long,
         paymentMode: String = PaymentMode.BALANCE,
-        note: String = ""
+        note: String = "",
+        configId: Long? = null,
+        selectedAddonNames: List<String> = emptyList()
     ): Result<Long> {
         if (endTimeMillis <= startTimeMillis) {
             return Result.failure(IllegalArgumentException("结束时间必须晚于开始时间"))
@@ -93,7 +101,9 @@ class TransactionRepository(private val db: AppDatabase) {
                 insertPlayConsumeLocked(
                     accountId = accountId,
                     member = member,
+                    configId = configId,
                     configName = configName,
+                    selectedAddonNames = selectedAddonNames,
                     startTimeMillis = startTimeMillis,
                     endTimeMillis = endTimeMillis,
                     billingResult = billingResult,
@@ -118,7 +128,9 @@ class TransactionRepository(private val db: AppDatabase) {
         billingResult: BillingResult,
         finalAmountCents: Long,
         paymentMode: String = PaymentMode.DIRECT_PAY,
-        txNote: String = ""
+        txNote: String = "",
+        configId: Long? = null,
+        selectedAddonNames: List<String> = emptyList()
     ): Result<Long> {
         val trimmedName = name.trim()
         if (trimmedName.isEmpty()) {
@@ -168,7 +180,9 @@ class TransactionRepository(private val db: AppDatabase) {
                 insertPlayConsumeLocked(
                     accountId = accountId,
                     member = insertedMember,
+                    configId = configId,
                     configName = configName,
+                    selectedAddonNames = selectedAddonNames,
                     startTimeMillis = startTimeMillis,
                     endTimeMillis = endTimeMillis,
                     billingResult = billingResult,
@@ -183,7 +197,9 @@ class TransactionRepository(private val db: AppDatabase) {
     private suspend fun insertPlayConsumeLocked(
         accountId: Long,
         member: MemberEntity,
+        configId: Long?,
         configName: String,
+        selectedAddonNames: List<String>,
         startTimeMillis: Long,
         endTimeMillis: Long,
         billingResult: BillingResult,
@@ -221,7 +237,179 @@ class TransactionRepository(private val db: AppDatabase) {
                 calculatedCents = billingResult.totalCents,
                 feeBreakdownJson = json.encodeToString(billingResult.segments),
                 note = note.trim(),
-                createdAt = now
+                createdAt = now,
+                configId = configId,
+                selectedAddonNamesJson = PlayBillPolicy.encodeAddonNames(selectedAddonNames)
+            )
+        )
+    }
+
+    suspend fun updatePlayConsume(
+        accountId: Long,
+        txId: Long,
+        configId: Long?,
+        configName: String,
+        selectedAddonNames: List<String>,
+        startTimeMillis: Long,
+        endTimeMillis: Long,
+        billingResult: BillingResult,
+        finalAmountCents: Long,
+        paymentMode: String,
+        note: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Result<Unit> {
+        if (endTimeMillis <= startTimeMillis) {
+            return Result.failure(IllegalArgumentException("结束时间必须晚于开始时间"))
+        }
+        if (finalAmountCents < 0L) {
+            return Result.failure(IllegalArgumentException("消费金额不能为负数"))
+        }
+        return runCatching {
+            db.withTransaction {
+                val oldTx = txDao.getTransaction(accountId, txId)
+                    ?: throw IllegalArgumentException("账单记录不存在")
+                if (!PlayBillPolicy.canModifyOrExtend(oldTx, nowMillis)) {
+                    throw IllegalArgumentException("该账单不在可修改时间窗内（仅支持进行中或结束1小时内）")
+                }
+                val member = memberDao.getMember(accountId, oldTx.memberId)
+                    ?: throw IllegalArgumentException("关联成员不存在")
+                updatePlayConsumeLocked(
+                    member = member,
+                    oldTx = oldTx,
+                    configId = configId,
+                    configName = configName,
+                    selectedAddonNames = selectedAddonNames,
+                    startTimeMillis = startTimeMillis,
+                    endTimeMillis = endTimeMillis,
+                    billingResult = billingResult,
+                    finalAmountCents = finalAmountCents,
+                    paymentMode = paymentMode,
+                    note = note,
+                    nowMillis = nowMillis
+                )
+            }
+        }
+    }
+
+    suspend fun extendPlayConsume(
+        accountId: Long,
+        txId: Long,
+        addMinutes: Int,
+        config: BillingConfigWithRules,
+        finalAmountOverrideCents: Long? = null,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Result<Unit> {
+        if (addMinutes !in 1..1440) {
+            return Result.failure(IllegalArgumentException("加时时长需在 1 分钟 ~ 24 小时之间"))
+        }
+        if (finalAmountOverrideCents != null && finalAmountOverrideCents < 0L) {
+            return Result.failure(IllegalArgumentException("实收金额不能为负数"))
+        }
+        return runCatching {
+            db.withTransaction {
+                val oldTx = txDao.getTransaction(accountId, txId)
+                    ?: throw IllegalArgumentException("账单记录不存在")
+                if (!PlayBillPolicy.canModifyOrExtend(oldTx, nowMillis)) {
+                    throw IllegalArgumentException("该账单不在可加时时间窗内（仅支持进行中或结束1小时内）")
+                }
+                val startMillis = oldTx.startTimeMillis
+                    ?: throw IllegalArgumentException("原账单缺少开始时间")
+                val endMillis = oldTx.endTimeMillis
+                    ?: throw IllegalArgumentException("原账单缺少结束时间")
+                val member = memberDao.getMember(accountId, oldTx.memberId)
+                    ?: throw IllegalArgumentException("关联成员不存在")
+
+                val addonNames = PlayBillPolicy.decodeAddonNames(
+                    selectedAddonNamesJson = oldTx.selectedAddonNamesJson,
+                    feeBreakdownJson = oldTx.feeBreakdownJson
+                )
+                val selectedAddons = config.addons.filter { it.name in addonNames }
+                val newEndMillis = endMillis + addMinutes * 60_000L
+                val newResult = BillingCalculator.calculate(
+                    startMillis = startMillis,
+                    endMillis = newEndMillis,
+                    config = config.config,
+                    rules = config.rules,
+                    selectedAddons = selectedAddons
+                )
+                val finalAmountCents = finalAmountOverrideCents
+                    ?: PlayBillPolicy.calculateExtendedAmountCents(
+                        oldCalculatedCents = oldTx.calculatedCents,
+                        oldAmountCents = oldTx.amountCents,
+                        newCalculatedCents = newResult.totalCents
+                    )
+
+                updatePlayConsumeLocked(
+                    member = member,
+                    oldTx = oldTx,
+                    configId = config.config.id,
+                    configName = config.config.name,
+                    selectedAddonNames = selectedAddons.map { it.name },
+                    startTimeMillis = startMillis,
+                    endTimeMillis = newEndMillis,
+                    billingResult = newResult,
+                    finalAmountCents = finalAmountCents,
+                    paymentMode = oldTx.paymentMode,
+                    note = oldTx.note,
+                    nowMillis = nowMillis
+                )
+            }
+        }
+    }
+
+    private suspend fun updatePlayConsumeLocked(
+        member: MemberEntity,
+        oldTx: TransactionEntity,
+        configId: Long?,
+        configName: String,
+        selectedAddonNames: List<String>,
+        startTimeMillis: Long,
+        endTimeMillis: Long,
+        billingResult: BillingResult,
+        finalAmountCents: Long,
+        paymentMode: String,
+        note: String,
+        nowMillis: Long
+    ) {
+        val newBalance = PlayBillPolicy.calculateAdjustedBalance(
+            memberBalanceCents = member.balanceCents,
+            oldPaymentMode = oldTx.paymentMode,
+            oldAmountCents = oldTx.amountCents,
+            newPaymentMode = paymentMode,
+            newAmountCents = finalAmountCents
+        )
+        val newTotalConsume = (member.totalConsumeCents - oldTx.amountCents).coerceAtLeast(0L) + finalAmountCents
+        val newTotalPlayMinutes = (member.totalPlayMinutes - oldTx.durationMinutes).coerceAtLeast(0) + billingResult.actualMinutes
+        val newBalanceAfter = PlayBillPolicy.calculateAdjustedBalanceAfter(
+            oldTxBalanceAfterCents = oldTx.balanceAfterCents,
+            memberBalanceCents = member.balanceCents,
+            newMemberBalanceCents = newBalance
+        )
+
+        memberDao.update(
+            member.copy(
+                balanceCents = newBalance,
+                totalConsumeCents = newTotalConsume,
+                totalPlayMinutes = newTotalPlayMinutes,
+                updatedAt = nowMillis
+            )
+        )
+        txDao.update(
+            oldTx.copy(
+                paymentMode = paymentMode,
+                amountCents = finalAmountCents,
+                balanceAfterCents = newBalanceAfter,
+                configId = configId,
+                configName = configName,
+                selectedAddonNamesJson = PlayBillPolicy.encodeAddonNames(selectedAddonNames),
+                startTimeMillis = startTimeMillis,
+                endTimeMillis = endTimeMillis,
+                durationMinutes = billingResult.actualMinutes,
+                billedMinutes = billingResult.billedMinutes,
+                calculatedCents = billingResult.totalCents,
+                feeBreakdownJson = json.encodeToString(billingResult.segments),
+                note = note.trim(),
+                updatedAt = nowMillis
             )
         )
     }
@@ -307,6 +495,22 @@ class TransactionRepository(private val db: AppDatabase) {
                 }
                 memberDao.update(updatedMember)
                 txDao.markVoided(accountId, txId)
+            }
+        }
+    }
+
+    suspend fun deleteVoidedTransaction(accountId: Long, txId: Long): Result<Unit> {
+        return runCatching {
+            db.withTransaction {
+                val tx = txDao.getTransaction(accountId, txId)
+                    ?: throw IllegalArgumentException("流水记录不存在")
+                if (!tx.isVoided) {
+                    throw IllegalArgumentException("仅支持删除已撤销的账单")
+                }
+                if (tx.isDeleted) {
+                    throw IllegalArgumentException("该记录已在已删除账单中")
+                }
+                txDao.markDeleted(accountId, txId, System.currentTimeMillis())
             }
         }
     }

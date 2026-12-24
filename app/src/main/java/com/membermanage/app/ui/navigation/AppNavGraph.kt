@@ -93,6 +93,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.membermanage.app.data.local.entity.TransactionWithMember
 import com.membermanage.app.domain.summary.SummaryCalculator
 import com.membermanage.app.domain.update.UpdateDownloadState
 import com.membermanage.app.ui.AuthStartupState
@@ -102,6 +103,7 @@ import com.membermanage.app.ui.auth.AuthScreen
 import com.membermanage.app.ui.onboarding.WelcomeOnboardingScreen
 import com.membermanage.app.ui.billing.ManualConsumeScreen
 import com.membermanage.app.ui.billing.PlayConsumeScreen
+import com.membermanage.app.ui.billing.QuickExtendDialog
 import com.membermanage.app.ui.billing.RechargeScreen
 import com.membermanage.app.ui.components.LedgerCard
 import com.membermanage.app.ui.components.UpdateCenterDialog
@@ -111,10 +113,13 @@ import com.membermanage.app.ui.details.TransactionDetailsScreen
 import com.membermanage.app.ui.members.AddMemberDialog
 import com.membermanage.app.ui.members.MemberDetailScreen
 import com.membermanage.app.ui.members.MembersScreen
+import com.membermanage.app.ui.settings.AutoBackupsScreen
 import com.membermanage.app.ui.settings.BillingConfigEditScreen
 import com.membermanage.app.ui.settings.BillingConfigsScreen
 import com.membermanage.app.ui.settings.CustomerSourcesScreen
+import com.membermanage.app.ui.settings.DeletedTransactionsScreen
 import com.membermanage.app.ui.settings.GameTagsScreen
+import com.membermanage.app.ui.settings.QuickDurationsScreen
 import com.membermanage.app.ui.settings.SettingsScreen
 import com.membermanage.app.ui.summary.SummaryScreen
 import com.membermanage.app.ui.theme.ExpenseOrange
@@ -124,17 +129,20 @@ import com.membermanage.app.ui.theme.PrimaryIndigo
 
 private object Routes {
     const val MAIN = "main"
-    const val PLAY_CONSUME = "play_consume?memberId={memberId}"
+    const val PLAY_CONSUME = "play_consume?memberId={memberId}&editTxId={editTxId}"
     const val RECHARGE = "recharge?memberId={memberId}"
     const val MANUAL_CONSUME = "manual_consume?memberId={memberId}"
     const val MEMBER_DETAIL = "member_detail/{memberId}"
     const val BILLING_CONFIGS = "billing_configs"
     const val BILLING_CONFIG_EDIT = "billing_config_edit?configId={configId}"
+    const val QUICK_DURATIONS = "quick_durations"
     const val CUSTOMER_SOURCES = "customer_sources"
     const val GAME_TAGS = "game_tags"
+    const val DELETED_TRANSACTIONS = "deleted_transactions"
+    const val AUTO_BACKUPS = "auto_backups"
 
-    fun playConsume(memberId: Long? = null) =
-        if (memberId != null) "play_consume?memberId=$memberId" else "play_consume?memberId=-1"
+    fun playConsume(memberId: Long? = null, editTxId: Long? = null) =
+        "play_consume?memberId=${memberId ?: -1L}&editTxId=${editTxId ?: -1L}"
 
     fun recharge(memberId: Long? = null) =
         if (memberId != null) "recharge?memberId=$memberId" else "recharge?memberId=-1"
@@ -243,6 +251,10 @@ fun MemberManageRoot(
     val gameTags by workspaceViewModel.gameTags.collectAsStateWithLifecycle()
     val billingConfigs by workspaceViewModel.billingConfigs.collectAsStateWithLifecycle()
     val transactions by workspaceViewModel.transactions.collectAsStateWithLifecycle()
+    val deletedTransactions by workspaceViewModel.deletedTransactions.collectAsStateWithLifecycle()
+    val quickDurations by workspaceViewModel.quickDurations.collectAsStateWithLifecycle()
+    val autoBackups by workspaceViewModel.autoBackups.collectAsStateWithLifecycle()
+    val lastAutoBackupDate by workspaceViewModel.lastAutoBackupDate.collectAsStateWithLifecycle()
     val consumeCounts = remember(transactions) { SummaryCalculator.consumeCountsByMember(transactions) }
     val allGameNames = remember(members) {
         members.map { it.favoriteGame.trim() }.filter { it.isNotBlank() }.distinct()
@@ -301,6 +313,10 @@ fun MemberManageRoot(
         workspaceViewModel.maybeRunSilentUpdateCheck()
     }
 
+    LaunchedEffect(currentAccountId) {
+        workspaceViewModel.maybeRunDailyAutoBackup()
+    }
+
     LaunchedEffect(downloadState) {
         val ready = downloadState as? UpdateDownloadState.ReadyToInstall ?: return@LaunchedEffect
         launchApkInstall(ready.filePath)
@@ -309,6 +325,7 @@ fun MemberManageRoot(
     var activeTab by rememberSaveable { mutableIntStateOf(MainTab.SUMMARY) }
     var showQuickAddSheet by remember { mutableStateOf(false) }
     var showAddMemberDialog by remember { mutableStateOf(false) }
+    var quickExtendTarget by remember { mutableStateOf<TransactionWithMember?>(null) }
     var checkedTutorialAccountId by remember { mutableStateOf<Long?>(null) }
 
     // Auto-start interactive tutorial for newly created / empty accounts on first entry (reading real DB/prefs without stateIn race)
@@ -416,7 +433,12 @@ fun MemberManageRoot(
                                 MainTab.DETAILS -> {
                                     TransactionDetailsScreen(
                                         transactions = transactions,
-                                        onVoidTransaction = { txId -> workspaceViewModel.voidTransaction(txId) }
+                                        onVoidTransaction = { txId -> workspaceViewModel.voidTransaction(txId) },
+                                        onDeleteTransaction = { txId -> workspaceViewModel.deleteVoidedTransaction(txId) },
+                                        onEditTransaction = { txId ->
+                                            navController.navigate(Routes.playConsume(editTxId = txId))
+                                        },
+                                        onQuickExtendTransaction = { item -> quickExtendTarget = item }
                                     )
                                 }
 
@@ -445,17 +467,30 @@ fun MemberManageRoot(
                                         billingConfigs = billingConfigs,
                                         customerSources = customerSources,
                                         gameTags = gameTags,
+                                        quickDurations = quickDurations,
+                                        deletedCount = deletedTransactions.size,
+                                        autoBackupCount = autoBackups.size,
+                                        lastAutoBackupDate = lastAutoBackupDate,
                                         currentVersionName = workspaceViewModel.currentVersionName,
                                         availableUpdate = availableUpdate,
                                         hasUpdateBadge = hasPendingUpdateBadge,
                                         onNavigateToBillingConfigs = {
                                             navController.navigate(Routes.BILLING_CONFIGS)
                                         },
+                                        onNavigateToQuickDurations = {
+                                            navController.navigate(Routes.QUICK_DURATIONS)
+                                        },
                                         onNavigateToCustomerSources = {
                                             navController.navigate(Routes.CUSTOMER_SOURCES)
                                         },
                                         onNavigateToGameTags = {
                                             navController.navigate(Routes.GAME_TAGS)
+                                        },
+                                        onNavigateToDeletedTransactions = {
+                                            navController.navigate(Routes.DELETED_TRANSACTIONS)
+                                        },
+                                        onNavigateToAutoBackups = {
+                                            navController.navigate(Routes.AUTO_BACKUPS)
                                         },
                                         onCheckUpdate = {
                                             workspaceViewModel.checkUpdateManually()
@@ -545,12 +580,17 @@ fun MemberManageRoot(
 
                 composable(
                     route = Routes.PLAY_CONSUME,
-                    arguments = listOf(navArgument("memberId") { type = NavType.LongType; defaultValue = -1L }),
+                    arguments = listOf(
+                        navArgument("memberId") { type = NavType.LongType; defaultValue = -1L },
+                        navArgument("editTxId") { type = NavType.LongType; defaultValue = -1L }
+                    ),
                     enterTransition = { slideInHorizontally(tween(180)) { it / 4 } + fadeIn(tween(150)) },
                     exitTransition = { slideOutHorizontally(tween(150)) { it / 4 } + fadeOut(tween(120)) }
                 ) { entry ->
                     val argId = entry.arguments?.getLong("memberId")?.takeIf { it > 0L }
-                    val isTutorial = tutorialStep == 2
+                    val editTxId = entry.arguments?.getLong("editTxId")?.takeIf { it > 0L }
+                    val editingTx = editTxId?.let { id -> transactions.firstOrNull { it.transaction.id == id } }
+                    val isTutorial = tutorialStep == 2 && editingTx == null
                     PlayConsumeScreen(
                         members = members,
                         customerSources = customerSources,
@@ -558,11 +598,13 @@ fun MemberManageRoot(
                         billingConfigs = billingConfigs,
                         consumeCounts = consumeCounts,
                         preselectedMemberId = argId ?: tutorialMemberId,
+                        quickDurations = quickDurations,
+                        editingTransaction = editingTx,
                         isSubmitting = isSubmitting,
                         isTutorialMode = isTutorial,
                         onSkipTutorial = { workspaceViewModel.completeOrSkipTutorial(skipped = true) },
                         onBack = { navController.popBackStack() },
-                        onConfirmExisting = { memberId, cfgName, startMs, endMs, res, finalCents, payMode, note ->
+                        onConfirmExisting = { memberId, cfgId, cfgName, addonNames, startMs, endMs, res, finalCents, payMode, note ->
                             workspaceViewModel.recordPlayConsume(
                                 memberId = memberId,
                                 configName = cfgName,
@@ -571,7 +613,9 @@ fun MemberManageRoot(
                                 billingResult = res,
                                 finalAmountCents = finalCents,
                                 paymentMode = payMode,
-                                note = note
+                                note = note,
+                                configId = cfgId,
+                                selectedAddonNames = addonNames
                             ) {
                                 if (tutorialStep == 2) {
                                     workspaceViewModel.advanceTutorialTo(3)
@@ -579,7 +623,7 @@ fun MemberManageRoot(
                                 navController.popBackStack()
                             }
                         },
-                        onConfirmWalkIn = { name, phone, source, favGame, memberNote, cfgName, startMs, endMs, res, finalCents, payMode, txNote ->
+                        onConfirmWalkIn = { name, phone, source, favGame, memberNote, cfgId, cfgName, addonNames, startMs, endMs, res, finalCents, payMode, txNote ->
                             workspaceViewModel.createWalkInAndRecordPlayConsume(
                                 name = name,
                                 phone = phone,
@@ -592,11 +636,29 @@ fun MemberManageRoot(
                                 billingResult = res,
                                 finalAmountCents = finalCents,
                                 paymentMode = payMode,
-                                txNote = txNote
+                                txNote = txNote,
+                                configId = cfgId,
+                                selectedAddonNames = addonNames
                             ) {
                                 if (tutorialStep == 2) {
                                     workspaceViewModel.advanceTutorialTo(3)
                                 }
+                                navController.popBackStack()
+                            }
+                        },
+                        onConfirmEdit = { txId, cfgId, cfgName, addonNames, startMs, endMs, res, finalCents, payMode, note ->
+                            workspaceViewModel.updatePlayConsume(
+                                txId = txId,
+                                configId = cfgId,
+                                configName = cfgName,
+                                selectedAddonNames = addonNames,
+                                startTimeMillis = startMs,
+                                endTimeMillis = endMs,
+                                billingResult = res,
+                                finalAmountCents = finalCents,
+                                paymentMode = payMode,
+                                note = note
+                            ) {
                                 navController.popBackStack()
                             }
                         }
@@ -669,7 +731,12 @@ fun MemberManageRoot(
                             workspaceViewModel.updateMemberInfo(id, n, p, note, src, game, cType)
                         },
                         onSetArchived = { id, archived -> workspaceViewModel.setMemberArchived(id, archived) },
-                        onVoidTransaction = { txId -> workspaceViewModel.voidTransaction(txId) }
+                        onVoidTransaction = { txId -> workspaceViewModel.voidTransaction(txId) },
+                        onDeleteTransaction = { txId -> workspaceViewModel.deleteVoidedTransaction(txId) },
+                        onEditTransaction = { txId ->
+                            navController.navigate(Routes.playConsume(editTxId = txId))
+                        },
+                        onQuickExtendTransaction = { item -> quickExtendTarget = item }
                     )
                 }
 
@@ -740,6 +807,55 @@ fun MemberManageRoot(
                         onAddTag = { name -> workspaceViewModel.addGameTag(name) },
                         onRenameTag = { id, name -> workspaceViewModel.renameGameTag(id, name) },
                         onDeleteTag = { id -> workspaceViewModel.deleteGameTag(id) }
+                    )
+                }
+
+                composable(
+                    route = Routes.QUICK_DURATIONS,
+                    enterTransition = { slideInHorizontally(tween(180)) { it / 4 } + fadeIn(tween(150)) },
+                    exitTransition = { slideOutHorizontally(tween(150)) { it / 4 } + fadeOut(tween(120)) }
+                ) {
+                    QuickDurationsScreen(
+                        durations = quickDurations,
+                        onBack = { navController.popBackStack() },
+                        onAddDuration = { mins -> workspaceViewModel.addQuickDuration(mins) },
+                        onRemoveDuration = { mins -> workspaceViewModel.removeQuickDuration(mins) },
+                        onResetDefault = { workspaceViewModel.resetQuickDurations() }
+                    )
+                }
+
+                composable(
+                    route = Routes.DELETED_TRANSACTIONS,
+                    enterTransition = { slideInHorizontally(tween(180)) { it / 4 } + fadeIn(tween(150)) },
+                    exitTransition = { slideOutHorizontally(tween(150)) { it / 4 } + fadeOut(tween(120)) }
+                ) {
+                    DeletedTransactionsScreen(
+                        deletedTransactions = deletedTransactions,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(
+                    route = Routes.AUTO_BACKUPS,
+                    enterTransition = { slideInHorizontally(tween(180)) { it / 4 } + fadeIn(tween(150)) },
+                    exitTransition = { slideOutHorizontally(tween(150)) { it / 4 } + fadeOut(tween(120)) }
+                ) {
+                    AutoBackupsScreen(
+                        currentAccount = account,
+                        lastAutoBackupDate = lastAutoBackupDate,
+                        backups = autoBackups,
+                        onRefresh = { workspaceViewModel.refreshAutoBackups() },
+                        onBack = { navController.popBackStack() },
+                        onEncodeSingleAccountJson = { payload ->
+                            workspaceViewModel.encodeAutoBackupSingleAccountJson(payload)
+                        },
+                        onInspectPayloadSummary = { payload ->
+                            workspaceViewModel.inspectBackupPayloadSummary(payload)
+                        },
+                        onRestoreAccountPayload = { payload ->
+                            workspaceViewModel.restoreAutoBackupAccount(payload)
+                        },
+                        onNotify = { msg -> workspaceViewModel.notifyUser(msg) }
                     )
                 }
             }
@@ -917,6 +1033,31 @@ fun MemberManageRoot(
                     favoriteGame = favoriteGame
                 )
                 showAddMemberDialog = false
+            }
+        )
+    }
+
+    quickExtendTarget?.let { target ->
+        val latestMember = members.firstOrNull { it.id == target.transaction.memberId }
+        QuickExtendDialog(
+            item = target,
+            member = latestMember,
+            billingConfigs = billingConfigs,
+            quickDurations = quickDurations,
+            isSubmitting = isSubmitting,
+            onDismiss = { quickExtendTarget = null },
+            onRequestEditInstead = { txId ->
+                navController.navigate(Routes.playConsume(editTxId = txId))
+            },
+            onConfirmExtend = { txId, addMinutes, config, finalAmountOverrideCents ->
+                workspaceViewModel.extendPlayConsume(
+                    txId = txId,
+                    addMinutes = addMinutes,
+                    config = config,
+                    finalAmountOverrideCents = finalAmountOverrideCents
+                ) {
+                    quickExtendTarget = null
+                }
             }
         )
     }

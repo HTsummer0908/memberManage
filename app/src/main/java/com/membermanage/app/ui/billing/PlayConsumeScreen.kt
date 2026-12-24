@@ -3,18 +3,23 @@ package com.membermanage.app.ui.billing
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccessTime
@@ -25,9 +30,11 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,16 +58,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.membermanage.app.data.local.entity.BillingAddonEntity
 import com.membermanage.app.data.local.entity.BillingConfigWithRules
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
 import com.membermanage.app.data.local.entity.CustomerType
 import com.membermanage.app.data.local.entity.GameTagEntity
 import com.membermanage.app.data.local.entity.MemberEntity
 import com.membermanage.app.data.local.entity.PaymentMode
+import com.membermanage.app.data.local.entity.TransactionWithMember
 import com.membermanage.app.domain.billing.BillingCalculator
 import com.membermanage.app.domain.billing.BillingResult
+import com.membermanage.app.domain.billing.PlayBillPolicy
+import com.membermanage.app.domain.billing.QuickDurationPresets
 import com.membermanage.app.ui.components.BillingConfigPickerSheet
+import com.membermanage.app.ui.components.ClockTimePickerDialog
 import com.membermanage.app.ui.components.DurationWheelPickerDialog
 import com.membermanage.app.ui.components.LedgerCard
 import com.membermanage.app.ui.components.MemberSearchPickerSheet
@@ -68,19 +78,19 @@ import com.membermanage.app.ui.components.SearchableTagPickerSheet
 import com.membermanage.app.ui.components.SegmentedPillBar
 import com.membermanage.app.ui.components.SelectorTriggerRow
 import com.membermanage.app.ui.components.SimpleDatePickerDialog
-import com.membermanage.app.ui.components.WheelTimePickerDialog
 import com.membermanage.app.ui.theme.ArrearsRed
 import com.membermanage.app.ui.theme.ExpenseOrange
 import com.membermanage.app.ui.theme.IncomeGreen
 import com.membermanage.app.ui.theme.SecondaryTeal
 import com.membermanage.app.util.Formatters
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PlayConsumeScreen(
     members: List<MemberEntity>,
@@ -89,13 +99,17 @@ fun PlayConsumeScreen(
     billingConfigs: List<BillingConfigWithRules>,
     consumeCounts: Map<Long, Int>,
     preselectedMemberId: Long?,
+    quickDurations: List<Int> = QuickDurationPresets.DEFAULT_MINUTES,
+    editingTransaction: TransactionWithMember? = null,
     isSubmitting: Boolean = false,
     isTutorialMode: Boolean = false,
     onSkipTutorial: () -> Unit = {},
     onBack: () -> Unit,
     onConfirmExisting: (
         memberId: Long,
+        configId: Long?,
         configName: String,
+        selectedAddonNames: List<String>,
         startMillis: Long,
         endMillis: Long,
         billingResult: BillingResult,
@@ -109,23 +123,46 @@ fun PlayConsumeScreen(
         source: String,
         favoriteGame: String,
         memberNote: String,
+        configId: Long?,
         configName: String,
+        selectedAddonNames: List<String>,
         startMillis: Long,
         endMillis: Long,
         billingResult: BillingResult,
         finalAmountCents: Long,
         paymentMode: String,
         txNote: String
-    ) -> Unit
+    ) -> Unit,
+    onConfirmEdit: (
+        txId: Long,
+        configId: Long?,
+        configName: String,
+        selectedAddonNames: List<String>,
+        startMillis: Long,
+        endMillis: Long,
+        billingResult: BillingResult,
+        finalAmountCents: Long,
+        paymentMode: String,
+        note: String
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> }
 ) {
-    val activeMembers = remember(members) { members.filter { !it.isArchived } }
-    var isWalkInMode by remember(preselectedMemberId, activeMembers) {
-        mutableStateOf(preselectedMemberId == null && activeMembers.isEmpty())
+    val editTx = editingTransaction?.transaction
+    val isEditMode = editTx != null
+    val zone = ZoneId.systemDefault()
+
+    val activeMembers = remember(members, editTx?.memberId) {
+        members.filter { !it.isArchived || it.id == editTx?.memberId }
     }
-    var selectedMemberId by remember(preselectedMemberId, activeMembers) {
+    var isWalkInMode by remember(preselectedMemberId, activeMembers, isEditMode) {
+        mutableStateOf(!isEditMode && preselectedMemberId == null && activeMembers.isEmpty())
+    }
+    var selectedMemberId by remember(preselectedMemberId, activeMembers, editTx?.memberId) {
         mutableStateOf(
-            preselectedMemberId?.takeIf { id -> activeMembers.any { it.id == id } }
-                ?: activeMembers.firstOrNull()?.id
+            when {
+                editTx != null -> editTx.memberId
+                preselectedMemberId != null && activeMembers.any { it.id == preselectedMemberId } -> preselectedMemberId
+                else -> activeMembers.firstOrNull()?.id
+            }
         )
     }
     val selectedMember = activeMembers.firstOrNull { it.id == selectedMemberId }
@@ -138,12 +175,16 @@ fun PlayConsumeScreen(
     }
     var walkInGame by remember { mutableStateOf("") }
 
-    var paymentMode by remember { mutableStateOf(PaymentMode.BALANCE) }
-    LaunchedEffect(isWalkInMode, selectedMember?.id) {
-        paymentMode = if (isWalkInMode || selectedMember?.customerType == CustomerType.WALK_IN) {
-            PaymentMode.DIRECT_PAY
-        } else {
-            PaymentMode.BALANCE
+    var paymentMode by remember(editTx?.id) {
+        mutableStateOf(editTx?.paymentMode ?: PaymentMode.BALANCE)
+    }
+    LaunchedEffect(isWalkInMode, selectedMember?.id, isEditMode) {
+        if (!isEditMode) {
+            paymentMode = if (isWalkInMode || selectedMember?.customerType == CustomerType.WALK_IN) {
+                PaymentMode.DIRECT_PAY
+            } else {
+                PaymentMode.BALANCE
+            }
         }
     }
 
@@ -176,9 +217,15 @@ fun PlayConsumeScreen(
     }
 
     // Billing config
-    var selectedConfigId by remember(billingConfigs) {
+    var selectedConfigId by remember(billingConfigs, editTx?.id) {
+        val initialCfg = if (editTx != null) {
+            PlayBillPolicy.resolveConfigForTransaction(editTx, billingConfigs)
+        } else {
+            null
+        }
         mutableStateOf(
-            billingConfigs.firstOrNull { it.config.isDefault }?.config?.id
+            initialCfg?.config?.id
+                ?: billingConfigs.firstOrNull { it.config.isDefault }?.config?.id
                 ?: billingConfigs.firstOrNull()?.config?.id
         )
     }
@@ -186,25 +233,53 @@ fun PlayConsumeScreen(
         billingConfigs.firstOrNull { it.config.id == selectedConfigId }
             ?: billingConfigs.firstOrNull()
     }
-    var selectedAddonIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
-    LaunchedEffect(selectedConfig?.config?.id, selectedConfig?.addons) {
-        selectedAddonIds = selectedConfig?.addons
-            ?.filter { it.defaultEnabled }
-            ?.map { it.id }
-            ?.toSet()
-            .orEmpty()
+    var selectedAddonIds by remember(editTx?.id) { mutableStateOf<Set<Long>>(emptySet()) }
+    var initializedAddonConfigId by remember(editTx?.id) { mutableStateOf<Long?>(null) }
+
+    LaunchedEffect(selectedConfig?.config?.id, selectedConfig?.addons, editTx?.id) {
+        val cfg = selectedConfig ?: return@LaunchedEffect
+        val cfgId = cfg.config.id
+        if (initializedAddonConfigId == cfgId) return@LaunchedEffect
+
+        if (editTx != null && initializedAddonConfigId == null) {
+            val savedNames = PlayBillPolicy.decodeAddonNames(
+                selectedAddonNamesJson = editTx.selectedAddonNamesJson,
+                feeBreakdownJson = editTx.feeBreakdownJson
+            ).toSet()
+            selectedAddonIds = cfg.addons
+                .filter { it.name in savedNames }
+                .map { it.id }
+                .toSet()
+        } else {
+            selectedAddonIds = cfg.addons
+                .filter { it.defaultEnabled }
+                .map { it.id }
+                .toSet()
+        }
+        initializedAddonConfigId = cfgId
     }
 
     // Start & End times (completely decoupled date and time pickers)
     val nowTruncated = remember { LocalDateTime.now().truncatedTo(ChronoUnit.MINUTES) }
-    var startTime by remember { mutableStateOf(nowTruncated.minusHours(1)) }
-    var endTime by remember { mutableStateOf(nowTruncated) }
+    var startTime by remember(editTx?.id) {
+        val initStart = editTx?.startTimeMillis?.let {
+            LocalDateTime.ofInstant(Instant.ofEpochMilli(it), zone).truncatedTo(ChronoUnit.MINUTES)
+        } ?: nowTruncated.minusHours(1)
+        mutableStateOf(initStart)
+    }
+    var endTime by remember(editTx?.id) {
+        val initEnd = editTx?.endTimeMillis?.let {
+            LocalDateTime.ofInstant(Instant.ofEpochMilli(it), zone).truncatedTo(ChronoUnit.MINUTES)
+        } ?: nowTruncated
+        mutableStateOf(initEnd)
+    }
 
     var showStartDatePicker by remember { mutableStateOf(false) }
     var showStartTimePicker by remember { mutableStateOf(false) }
     var showEndDatePicker by remember { mutableStateOf(false) }
     var showEndTimePicker by remember { mutableStateOf(false) }
     var showDurationWheelPicker by remember { mutableStateOf(false) }
+    var showConfirmDialog by remember { mutableStateOf(false) }
 
     // Sheet dialogs
     var showMemberSheet by remember { mutableStateOf(false) }
@@ -212,9 +287,13 @@ fun PlayConsumeScreen(
     var showGameSheet by remember { mutableStateOf(false) }
     var showConfigSheet by remember { mutableStateOf(false) }
 
-    var note by remember { mutableStateOf("") }
-    var finalAmountInput by remember { mutableStateOf("") }
-    var userEditedAmount by remember { mutableStateOf(false) }
+    var note by remember(editTx?.id) { mutableStateOf(editTx?.note.orEmpty()) }
+    var finalAmountInput by remember(editTx?.id) {
+        mutableStateOf(editTx?.let { Formatters.formatCentsInput(it.amountCents) }.orEmpty())
+    }
+    var userEditedAmount by remember(editTx?.id) {
+        mutableStateOf(editTx != null && editTx.amountCents != editTx.calculatedCents)
+    }
 
     val selectedAddons = remember(selectedConfig, selectedAddonIds) {
         selectedConfig?.addons?.filter { it.id in selectedAddonIds }.orEmpty()
@@ -246,6 +325,25 @@ fun PlayConsumeScreen(
 
     val dateFmt = remember { DateTimeFormatter.ofPattern("yyyy-MM-dd") }
     val timeFmt = remember { DateTimeFormatter.ofPattern("HH:mm") }
+    val dateTimePreviewFmt = remember { DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm") }
+    val effectiveQuickDurations = remember(quickDurations) {
+        QuickDurationPresets.normalize(quickDurations).ifEmpty { QuickDurationPresets.DEFAULT_MINUTES }
+    }
+
+    val projectedBalanceAfter = remember(isEditMode, editTx, selectedMember, paymentMode, finalAmountCents) {
+        val m = selectedMember ?: return@remember 0L
+        if (editTx != null) {
+            PlayBillPolicy.calculateAdjustedBalance(
+                memberBalanceCents = m.balanceCents,
+                oldPaymentMode = editTx.paymentMode,
+                oldAmountCents = editTx.amountCents,
+                newPaymentMode = paymentMode,
+                newAmountCents = finalAmountCents
+            )
+        } else {
+            if (paymentMode == PaymentMode.DIRECT_PAY) m.balanceCents else m.balanceCents - finalAmountCents
+        }
+    }
 
     val sourceOptions = remember(customerSources) { customerSources.map { it.name } }
     val gameOptions = remember(gameTags, members) {
@@ -257,7 +355,12 @@ fun PlayConsumeScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("游玩时长计费", fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        if (isEditMode) "修改游玩账单" else "游玩时长计费",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -273,7 +376,30 @@ fun PlayConsumeScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            if (isTutorialMode) {
+            if (isEditMode && editTx != null) {
+                item {
+                    LedgerCard(containerColor = SecondaryTeal.copy(alpha = 0.1f), borderColor = SecondaryTeal.copy(alpha = 0.35f)) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "正在修改进行中 / 结束 1 小时内的账单",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = SecondaryTeal
+                            )
+                            Text(
+                                text = "原账单实收 ${Formatters.formatCents(editTx.amountCents)} · 保存后将自动同步客户余额与统计",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (isTutorialMode && !isEditMode) {
                 item {
                     LedgerCard(containerColor = MaterialTheme.colorScheme.primaryContainer) {
                         Row(
@@ -310,13 +436,59 @@ fun PlayConsumeScreen(
                             fontWeight = FontWeight.Bold
                         )
 
-                        SegmentedPillBar(
-                            options = listOf("已有客户", "临时散客 (新客)"),
-                            selectedIndex = if (isWalkInMode) 1 else 0,
-                            onSelect = { idx -> isWalkInMode = idx == 1 }
-                        )
+                        if (isEditMode) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Default.Person,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Column {
+                                            Text(
+                                                text = selectedMember?.name ?: editingTransaction?.memberName.orEmpty(),
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = "修改账单时不可变更客户",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    selectedMember?.let { m ->
+                                        Text(
+                                            text = "余额 ${Formatters.formatCents(m.balanceCents)}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (m.balanceCents < 0L) ArrearsRed else IncomeGreen
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            SegmentedPillBar(
+                                options = listOf("已有客户", "临时散客 (新客)"),
+                                selectedIndex = if (isWalkInMode) 1 else 0,
+                                onSelect = { idx -> isWalkInMode = idx == 1 }
+                            )
+                        }
 
-                        if (!isWalkInMode) {
+                        if (!isEditMode && !isWalkInMode) {
                             if (activeMembers.isEmpty()) {
                                 Text(
                                     text = "当前暂无已有客户，可切换右侧「临时散客」直接记账。",
@@ -347,7 +519,8 @@ fun PlayConsumeScreen(
                                     onClick = { showMemberSheet = true }
                                 )
                             }
-                        } else {
+                        }
+                        if (!isEditMode && isWalkInMode) {
                             OutlinedTextField(
                                 value = walkInName,
                                 onValueChange = { walkInName = it },
@@ -682,43 +855,44 @@ fun PlayConsumeScreen(
                             }
                         }
 
-                        // Duration wheel trigger
-                        Surface(
-                            onClick = { showDurationWheelPicker = true },
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                        // Quick duration presets (user-configurable) + custom circular wheel
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "快捷选择时长（可在「配置 → 快捷时长选项」中调整）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Default.Schedule,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = if (billingResult.actualMinutes > 0) {
-                                            "当前时长：${Formatters.formatDuration(billingResult.actualMinutes)}"
-                                        } else {
-                                            "按游玩时长快速推算结束时间"
+                                effectiveQuickDurations.forEach { presetMinutes ->
+                                    val isSelected = billingResult.actualMinutes == presetMinutes
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = {
+                                            endTime = startTime.plusMinutes(presetMinutes.toLong())
+                                            userEditedAmount = false
                                         },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium
+                                        label = {
+                                            Text(
+                                                text = QuickDurationPresets.formatLabel(presetMinutes),
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                            )
+                                        }
                                     )
                                 }
-                                Text(
-                                    text = "滚轮设时长 ▾",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { showDurationWheelPicker = true },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Schedule,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = { Text("自定义") }
                                 )
                             }
                         }
@@ -870,6 +1044,18 @@ fun PlayConsumeScreen(
                                 supportingText = if (isAmountError) {
                                     { Text("请输入有效非负金额（最多两位小数）") }
                                 } else null,
+                                trailingIcon = if (userEditedAmount && finalAmountCents != billingResult.totalCents) {
+                                    {
+                                        TextButton(
+                                            onClick = {
+                                                userEditedAmount = false
+                                                finalAmountInput = Formatters.formatCentsInput(billingResult.totalCents)
+                                            }
+                                        ) {
+                                            Text("重算")
+                                        }
+                                    }
+                                } else null,
                                 singleLine = true,
                                 shape = RoundedCornerShape(14.dp),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -897,14 +1083,14 @@ fun PlayConsumeScreen(
                                     fontWeight = FontWeight.Medium
                                 )
                             } else if (!isWalkInMode && selectedMember != null) {
-                                val afterBalance = selectedMember.balanceCents - finalAmountCents
+                                val afterBalance = projectedBalanceAfter
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text("当前余额：${Formatters.formatCents(selectedMember.balanceCents)}", style = MaterialTheme.typography.bodySmall)
                                     Text(
-                                        text = "扣款后余额：${Formatters.formatCents(afterBalance)}",
+                                        text = "${if (isEditMode) "修改后" else "扣款后"}余额：${Formatters.formatCents(afterBalance)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         fontWeight = FontWeight.Bold,
                                         color = if (afterBalance < 0) ArrearsRed else MaterialTheme.colorScheme.primary
@@ -933,7 +1119,7 @@ fun PlayConsumeScreen(
             }
 
             item {
-                val hasValidCustomer = isWalkInMode || selectedMember != null
+                val hasValidCustomer = isEditMode || isWalkInMode || selectedMember != null
                 val canSubmit = !isSubmitting &&
                     hasValidCustomer &&
                     selectedConfig != null &&
@@ -942,42 +1128,7 @@ fun PlayConsumeScreen(
                     parsedFinalAmountCents >= 0L
 
                 Button(
-                    onClick = {
-                        val config = selectedConfig ?: return@Button
-                        val amount = parsedFinalAmountCents ?: return@Button
-                        val zone = ZoneId.systemDefault()
-                        val startMillis = startTime.atZone(zone).toInstant().toEpochMilli()
-                        val endMillis = endTime.atZone(zone).toInstant().toEpochMilli()
-                        if (isWalkInMode) {
-                            val finalName = walkInName.trim().ifEmpty { autoWalkInName }
-                            onConfirmWalkIn(
-                                finalName,
-                                walkInPhone,
-                                walkInSource,
-                                walkInGame,
-                                "",
-                                config.config.name,
-                                startMillis,
-                                endMillis,
-                                billingResult,
-                                amount,
-                                paymentMode,
-                                note
-                            )
-                        } else {
-                            val member = selectedMember ?: return@Button
-                            onConfirmExisting(
-                                member.id,
-                                config.config.name,
-                                startMillis,
-                                endMillis,
-                                billingResult,
-                                amount,
-                                paymentMode,
-                                note
-                            )
-                        }
-                    },
+                    onClick = { showConfirmDialog = true },
                     enabled = canSubmit,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().height(50.dp)
@@ -985,6 +1136,7 @@ fun PlayConsumeScreen(
                     Text(
                         text = when {
                             isSubmitting -> "正在保存..."
+                            canSubmit && isEditMode -> "预览并保存修改 (${Formatters.formatCents(finalAmountCents)})"
                             canSubmit && paymentMode == PaymentMode.DIRECT_PAY -> "确认现结 ${Formatters.formatCents(finalAmountCents)}"
                             canSubmit -> "确认扣款 ${Formatters.formatCents(finalAmountCents)}"
                             else -> "请完善计费信息"
@@ -1010,7 +1162,7 @@ fun PlayConsumeScreen(
     }
 
     if (showStartTimePicker) {
-        WheelTimePickerDialog(
+        ClockTimePickerDialog(
             initialTime = startTime.toLocalTime(),
             title = "选择开始时间",
             onDismiss = { showStartTimePicker = false },
@@ -1035,7 +1187,7 @@ fun PlayConsumeScreen(
     }
 
     if (showEndTimePicker) {
-        WheelTimePickerDialog(
+        ClockTimePickerDialog(
             initialTime = endTime.toLocalTime(),
             title = "选择结束时间",
             onDismiss = { showEndTimePicker = false },
@@ -1109,6 +1261,191 @@ fun PlayConsumeScreen(
                 userEditedAmount = false
             },
             onDismiss = { showConfigSheet = false }
+        )
+    }
+
+    if (showConfirmDialog && selectedConfig != null && parsedFinalAmountCents != null) {
+        val customerLabel = when {
+            isEditMode -> selectedMember?.name ?: editingTransaction?.memberName.orEmpty()
+            isWalkInMode -> {
+                val n = walkInName.trim().ifEmpty { autoWalkInName }
+                "$n (临时新客)"
+            }
+            else -> selectedMember?.name.orEmpty()
+        }
+        val addonNames = selectedAddons.map { it.name }
+        AlertDialog(
+            onDismissRequest = { showConfirmDialog = false },
+            title = {
+                Text(
+                    text = if (isEditMode) "确认修改账单" else "确认消费账单",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 380.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("客户：$customerLabel", fontWeight = FontWeight.SemiBold)
+                    Text("方案：${selectedConfig.config.name}", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = "时间段：${startTime.format(dateTimePreviewFmt)} ~ ${endTime.format(dateTimePreviewFmt)}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        text = "时长：实玩 ${Formatters.formatDuration(billingResult.actualMinutes)} / 计费 ${Formatters.formatDuration(billingResult.billedMinutes)}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (addonNames.isNotEmpty()) {
+                        Text(
+                            text = "已选附加：${addonNames.joinToString("、")}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SecondaryTeal
+                        )
+                    }
+                    if (billingResult.segments.isNotEmpty()) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        billingResult.segments.forEach { seg ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "${if (seg.isAddon) "+ " else ""}${seg.label} (${seg.minutes}分)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (seg.isAddon) SecondaryTeal else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = Formatters.formatCents(seg.amountCents),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    if (isEditMode && editTx != null) {
+                        val diff = parsedFinalAmountCents - editTx.amountCents
+                        val diffText = when {
+                            diff > 0L -> "补收 ${Formatters.formatCents(diff)}"
+                            diff < 0L -> "退回 ${Formatters.formatCents(-diff)}"
+                            else -> "金额无变化"
+                        }
+                        Text(
+                            text = "原实收 ${Formatters.formatCents(editTx.amountCents)} → 新实收 ${Formatters.formatCents(parsedFinalAmountCents)}（$diffText）",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = ExpenseOrange
+                        )
+                    } else {
+                        if (parsedFinalAmountCents != billingResult.totalCents) {
+                            Text(
+                                text = "系统原价：${Formatters.formatCents(billingResult.totalCents)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = "实收金额：${Formatters.formatCents(parsedFinalAmountCents)}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = ExpenseOrange
+                        )
+                    }
+                    Text(
+                        text = if (paymentMode == PaymentMode.DIRECT_PAY) {
+                            "结算方式：当场现结（不扣余额）"
+                        } else if (!isWalkInMode && selectedMember != null) {
+                            "结算方式：扣余额（${Formatters.formatCents(selectedMember.balanceCents)} → ${Formatters.formatCents(projectedBalanceAfter)}）"
+                        } else {
+                            "结算方式：扣会员余额"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (paymentMode != PaymentMode.DIRECT_PAY && !isWalkInMode && projectedBalanceAfter < 0L) {
+                            ArrearsRed
+                        } else {
+                            SecondaryTeal
+                        }
+                    )
+                    if (note.isNotBlank()) {
+                        Text(
+                            text = "备注：${note.trim()}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showConfirmDialog = false
+                        val startMillis = startTime.atZone(zone).toInstant().toEpochMilli()
+                        val endMillis = endTime.atZone(zone).toInstant().toEpochMilli()
+                        if (isEditMode && editTx != null) {
+                            onConfirmEdit(
+                                editTx.id,
+                                selectedConfig.config.id,
+                                selectedConfig.config.name,
+                                addonNames,
+                                startMillis,
+                                endMillis,
+                                billingResult,
+                                parsedFinalAmountCents,
+                                paymentMode,
+                                note
+                            )
+                        } else if (isWalkInMode) {
+                            val finalName = walkInName.trim().ifEmpty { autoWalkInName }
+                            onConfirmWalkIn(
+                                finalName,
+                                walkInPhone,
+                                walkInSource,
+                                walkInGame,
+                                "",
+                                selectedConfig.config.id,
+                                selectedConfig.config.name,
+                                addonNames,
+                                startMillis,
+                                endMillis,
+                                billingResult,
+                                parsedFinalAmountCents,
+                                paymentMode,
+                                note
+                            )
+                        } else {
+                            val member = selectedMember ?: return@TextButton
+                            onConfirmExisting(
+                                member.id,
+                                selectedConfig.config.id,
+                                selectedConfig.config.name,
+                                addonNames,
+                                startMillis,
+                                endMillis,
+                                billingResult,
+                                parsedFinalAmountCents,
+                                paymentMode,
+                                note
+                            )
+                        }
+                    },
+                    enabled = !isSubmitting
+                ) {
+                    Text(
+                        text = if (isEditMode) "确认修改" else "确认入账",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmDialog = false }) {
+                    Text("返回修改")
+                }
+            }
         )
     }
 }

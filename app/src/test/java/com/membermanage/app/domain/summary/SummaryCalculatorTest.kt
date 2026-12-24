@@ -329,4 +329,40 @@ class SummaryCalculatorTest {
         assertEquals(5000L, range.balanceConsumeCents)
         assertEquals(19000L, range.cashInflowCents)
     }
+
+    @Test
+    fun `deleted transactions are excluded from all summaries and repeat counts`() {
+        val txs = listOf(
+            TransactionWithMember(
+                transaction = TransactionEntity(
+                    id = 20L, accountId = 1L, memberId = 1L,
+                    type = TransactionType.PLAY_CONSUME,
+                    amountCents = 2000L, balanceAfterCents = 8000L,
+                    durationMinutes = 60, createdAt = 1000L,
+                    isVoided = true, isDeleted = true, deletedAt = 1500L
+                ),
+                memberName = "张三"
+            ),
+            TransactionWithMember(
+                transaction = TransactionEntity(
+                    id = 21L, accountId = 1L, memberId = 1L,
+                    type = TransactionType.PLAY_CONSUME,
+                    amountCents = 3000L, balanceAfterCents = 5000L,
+                    durationMinutes = 60, createdAt = 2000L
+                ),
+                memberName = "张三"
+            )
+        )
+
+        val range = SummaryCalculator.calculateTimeRange(txs, null, null)
+        assertEquals(3000L, range.totalConsumeCents)
+        assertEquals(1, range.playConsumeCount)
+
+        val single = SummaryCalculator.calculateSingleUser(memberA, txs, null, null)
+        assertEquals(1, single.consumeCount)
+        assertEquals(3000L, single.periodConsumeCents)
+
+        val counts = SummaryCalculator.consumeCountsByMember(txs)
+        assertEquals(1, counts[1L])
+    }
 }

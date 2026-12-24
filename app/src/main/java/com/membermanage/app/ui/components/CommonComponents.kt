@@ -22,7 +22,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -33,14 +36,15 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,11 +60,14 @@ import com.membermanage.app.data.local.entity.PaymentMode
 import com.membermanage.app.data.local.entity.TransactionType
 import com.membermanage.app.data.local.entity.TransactionWithMember
 import com.membermanage.app.domain.billing.BillingSegment
+import com.membermanage.app.domain.billing.PlayBillPolicy
+import com.membermanage.app.domain.billing.PlayBillWindowState
 import com.membermanage.app.ui.theme.ArrearsRed
 import com.membermanage.app.ui.theme.ExpenseOrange
 import com.membermanage.app.ui.theme.IncomeGreen
 import com.membermanage.app.ui.theme.SecondaryTeal
 import com.membermanage.app.util.Formatters
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 import java.time.Instant
 import java.time.LocalDate
@@ -150,14 +157,39 @@ fun MetricItem(
 }
 
 @Composable
+fun rememberCurrentTimeMillis(refreshIntervalMillis: Long = 30_000L): Long {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(refreshIntervalMillis) {
+        while (true) {
+            delay(refreshIntervalMillis)
+            now = System.currentTimeMillis()
+        }
+    }
+    return now
+}
+
+@Composable
 fun TransactionCard(
     item: TransactionWithMember,
     showMemberName: Boolean = true,
-    onVoidClick: ((Long) -> Unit)? = null
+    nowMillis: Long = System.currentTimeMillis(),
+    isDeletedView: Boolean = false,
+    onVoidClick: ((Long) -> Unit)? = null,
+    onDeleteClick: ((Long) -> Unit)? = null,
+    onEditClick: ((Long) -> Unit)? = null,
+    onQuickExtendClick: ((TransactionWithMember) -> Unit)? = null
 ) {
     val tx = item.transaction
     var expanded by remember { mutableStateOf(false) }
     var confirmVoid by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    val windowState = if (!isDeletedView && (onEditClick != null || onQuickExtendClick != null)) {
+        PlayBillPolicy.windowState(tx, nowMillis)
+    } else {
+        PlayBillWindowState.NOT_ELIGIBLE
+    }
+    val canModifyOrExtend = windowState != PlayBillWindowState.NOT_ELIGIBLE
 
     val segments = remember(expanded, tx.feeBreakdownJson) {
         if (!expanded || tx.feeBreakdownJson.isBlank()) {
@@ -177,7 +209,7 @@ fun TransactionCard(
     }
 
     val amountColor = when {
-        tx.isVoided -> MaterialTheme.colorScheme.onSurfaceVariant
+        tx.isVoided || tx.isDeleted -> MaterialTheme.colorScheme.onSurfaceVariant
         tx.type == TransactionType.RECHARGE -> IncomeGreen
         else -> ExpenseOrange
     }
@@ -186,7 +218,7 @@ fun TransactionCard(
     val amountText = "$amountPrefix${Formatters.formatCents(tx.amountCents)}"
 
     LedgerCard(
-        containerColor = if (tx.isVoided) {
+        containerColor = if (tx.isVoided || tx.isDeleted) {
             MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
         } else {
             MaterialTheme.colorScheme.surface
@@ -204,14 +236,31 @@ fun TransactionCard(
                     modifier = Modifier.weight(1f)
                 ) {
                     StatusPill(
-                        text = if (tx.isVoided) "已撤销" else typeLabel,
+                        text = when {
+                            isDeletedView || tx.isDeleted -> "已删除"
+                            tx.isVoided -> "已撤销"
+                            else -> typeLabel
+                        },
                         containerColor = when {
+                            isDeletedView || tx.isDeleted -> ArrearsRed.copy(alpha = 0.12f)
                             tx.isVoided -> MaterialTheme.colorScheme.surfaceVariant
                             tx.type == TransactionType.RECHARGE -> IncomeGreen.copy(alpha = 0.12f)
                             else -> ExpenseOrange.copy(alpha = 0.12f)
                         },
-                        contentColor = if (tx.isVoided) MaterialTheme.colorScheme.onSurfaceVariant else amountColor
+                        contentColor = when {
+                            isDeletedView || tx.isDeleted -> ArrearsRed
+                            tx.isVoided -> MaterialTheme.colorScheme.onSurfaceVariant
+                            else -> amountColor
+                        }
                     )
+                    if (canModifyOrExtend) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        StatusPill(
+                            text = if (windowState == PlayBillWindowState.IN_PROGRESS) "进行中" else "可续时",
+                            containerColor = SecondaryTeal.copy(alpha = 0.14f),
+                            contentColor = SecondaryTeal
+                        )
+                    }
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = if (showMemberName) item.memberName else Formatters.formatDateTime(tx.createdAt),
@@ -229,7 +278,7 @@ fun TransactionCard(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = amountColor,
-                        textDecoration = if (tx.isVoided) TextDecoration.LineThrough else TextDecoration.None
+                        textDecoration = if (tx.isVoided || tx.isDeleted) TextDecoration.LineThrough else TextDecoration.None
                     )
                     Spacer(modifier = Modifier.width(2.dp))
                     Icon(
@@ -285,6 +334,53 @@ fun TransactionCard(
                 }
             }
 
+            if (isDeletedView && tx.deletedAt != null) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "删除时间：${Formatters.formatDateTime(tx.deletedAt)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ArrearsRed.copy(alpha = 0.85f)
+                )
+            }
+
+            if (canModifyOrExtend) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (onQuickExtendClick != null) {
+                        OutlinedButton(
+                            onClick = { onQuickExtendClick(item) },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, SecondaryTeal.copy(alpha = 0.6f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AccessTime,
+                                contentDescription = null,
+                                tint = SecondaryTeal
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("快速加时", color = SecondaryTeal, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    if (onEditClick != null) {
+                        OutlinedButton(
+                            onClick = { onEditClick(tx.id) },
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = null
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("修改", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
             if (expanded) {
                 Column(modifier = Modifier.padding(top = 10.dp)) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -295,6 +391,13 @@ fun TransactionCard(
                             text = "记账 ${Formatters.formatDateTime(tx.createdAt)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (tx.updatedAt != null) {
+                        Text(
+                            text = "最近修改 ${Formatters.formatDateTime(tx.updatedAt)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SecondaryTeal
                         )
                     }
                     if (tx.configName.isNotBlank()) {
@@ -323,7 +426,7 @@ fun TransactionCard(
                                 Text(
                                     text = "${seg.label} ${seg.rangeText} (${seg.minutes}分)",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (seg.isAddon) SecondaryTeal else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
@@ -342,7 +445,7 @@ fun TransactionCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    if (!tx.isVoided && onVoidClick != null) {
+                    if (!isDeletedView && !tx.isVoided && onVoidClick != null) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End
@@ -355,6 +458,21 @@ fun TransactionCard(
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("撤销", color = ArrearsRed)
+                            }
+                        }
+                    } else if (!isDeletedView && tx.isVoided && !tx.isDeleted && onDeleteClick != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(onClick = { confirmDelete = true }) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteForever,
+                                    contentDescription = null,
+                                    tint = ArrearsRed
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("删除", color = ArrearsRed)
                             }
                         }
                     }
@@ -382,6 +500,31 @@ fun TransactionCard(
             },
             dismissButton = {
                 TextButton(onClick = { confirmVoid = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("确认删除已撤销账单？") },
+            text = {
+                Text("删除后将从流水详情与客户明细中彻底隐藏，仅可在「配置 → 已删除账单」中回看。")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        onDeleteClick?.invoke(tx.id)
+                    }
+                ) {
+                    Text("确认删除", color = ArrearsRed)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) {
                     Text("取消")
                 }
             }
@@ -436,7 +579,7 @@ fun SimpleTimePickerDialog(
     onDismiss: () -> Unit,
     onConfirm: (LocalTime) -> Unit
 ) {
-    WheelTimePickerDialog(
+    ClockTimePickerDialog(
         initialTime = initialTime,
         title = "选择时间",
         onDismiss = onDismiss,

@@ -23,6 +23,9 @@ interface AccountDao {
     @Query("SELECT * FROM accounts ORDER BY id ASC")
     fun observeAllAccounts(): Flow<List<AccountEntity>>
 
+    @Query("SELECT * FROM accounts ORDER BY id ASC")
+    suspend fun getAllAccountsOnce(): List<AccountEntity>
+
     @Query("SELECT * FROM accounts WHERE id = :accountId LIMIT 1")
     fun observeAccountById(accountId: Long): Flow<AccountEntity?>
 
@@ -172,7 +175,7 @@ interface TransactionDao {
         SELECT t.*, m.name AS member_name
         FROM transactions t
         INNER JOIN members m ON t.member_id = m.id
-        WHERE t.account_id = :accountId
+        WHERE t.account_id = :accountId AND t.is_deleted = 0
         ORDER BY t.created_at DESC, t.id DESC
         """
     )
@@ -183,11 +186,22 @@ interface TransactionDao {
         SELECT t.*, m.name AS member_name
         FROM transactions t
         INNER JOIN members m ON t.member_id = m.id
-        WHERE t.account_id = :accountId AND t.member_id = :memberId
+        WHERE t.account_id = :accountId AND t.member_id = :memberId AND t.is_deleted = 0
         ORDER BY t.created_at DESC, t.id DESC
         """
     )
     fun observeMemberTransactions(accountId: Long, memberId: Long): Flow<List<TransactionWithMember>>
+
+    @Query(
+        """
+        SELECT t.*, m.name AS member_name
+        FROM transactions t
+        INNER JOIN members m ON t.member_id = m.id
+        WHERE t.account_id = :accountId AND t.is_deleted = 1
+        ORDER BY COALESCE(t.deleted_at, t.created_at) DESC, t.id DESC
+        """
+    )
+    fun observeDeletedTransactionsWithMember(accountId: Long): Flow<List<TransactionWithMember>>
 
     @Query("SELECT * FROM transactions WHERE account_id = :accountId ORDER BY created_at ASC, id ASC")
     suspend fun getTransactionsOnce(accountId: Long): List<TransactionEntity>
@@ -198,8 +212,14 @@ interface TransactionDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(transaction: TransactionEntity): Long
 
-    @Query("UPDATE transactions SET is_voided = 1 WHERE id = :txId AND account_id = :accountId")
+    @Update
+    suspend fun update(transaction: TransactionEntity)
+
+    @Query("UPDATE transactions SET is_voided = 1 WHERE id = :txId AND account_id = :accountId AND is_deleted = 0")
     suspend fun markVoided(accountId: Long, txId: Long)
+
+    @Query("UPDATE transactions SET is_deleted = 1, deleted_at = :deletedAt WHERE id = :txId AND account_id = :accountId AND is_voided = 1 AND is_deleted = 0")
+    suspend fun markDeleted(accountId: Long, txId: Long, deletedAt: Long)
 
     @Query("DELETE FROM transactions WHERE account_id = :accountId")
     suspend fun deleteAllForAccount(accountId: Long)

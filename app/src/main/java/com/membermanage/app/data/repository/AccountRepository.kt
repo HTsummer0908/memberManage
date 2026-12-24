@@ -9,6 +9,7 @@ import com.membermanage.app.data.local.entity.GameTagEntity
 import com.membermanage.app.data.local.entity.PriceRuleEntity
 import com.membermanage.app.data.local.entity.hasPassword
 import com.membermanage.app.data.session.SessionPreferences
+import com.membermanage.app.domain.billing.QuickDurationPresets
 import com.membermanage.app.domain.onboarding.InitialAccountConfig
 import com.membermanage.app.domain.onboarding.InitialBillingConfig
 import com.membermanage.app.domain.onboarding.OnboardingBillingValidator
@@ -264,8 +265,23 @@ class AccountRepository(
         }
         return runCatching {
             val account = accountDao.getAccountById(accountId)
-                ?: throw IllegalArgumentException("账号不存在")
+                ?: throw IllegalArgumentException("账本不存在")
             accountDao.update(account.copy(displayName = trimmed))
+        }
+    }
+
+    suspend fun updateQuickDurations(accountId: Long, durations: List<Int>): Result<List<Int>> {
+        val normalized = QuickDurationPresets.normalize(durations)
+        if (normalized.isEmpty()) {
+            return Result.failure(IllegalArgumentException("至少需要保留一个快捷时长选项"))
+        }
+        return runCatching {
+            val account = accountDao.getAccountById(accountId)
+                ?: throw IllegalArgumentException("账号不存在")
+            accountDao.update(
+                account.copy(quickDurationsCsv = QuickDurationPresets.toCsv(normalized))
+            )
+            normalized
         }
     }
 

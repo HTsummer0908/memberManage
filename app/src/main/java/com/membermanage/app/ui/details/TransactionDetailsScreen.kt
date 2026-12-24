@@ -42,6 +42,7 @@ import com.membermanage.app.data.local.entity.TransactionWithMember
 import com.membermanage.app.ui.components.LedgerCard
 import com.membermanage.app.ui.components.SegmentedPillBar
 import com.membermanage.app.ui.components.TransactionCard
+import com.membermanage.app.ui.components.rememberCurrentTimeMillis
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 private const val PAGE_SIZE = 20
@@ -50,8 +51,12 @@ private const val PAGE_SIZE = 20
 @Composable
 fun TransactionDetailsScreen(
     transactions: List<TransactionWithMember>,
-    onVoidTransaction: (Long) -> Unit
+    onVoidTransaction: (Long) -> Unit,
+    onDeleteTransaction: (Long) -> Unit,
+    onEditTransaction: (Long) -> Unit,
+    onQuickExtendTransaction: (TransactionWithMember) -> Unit
 ) {
+    val nowMillis = rememberCurrentTimeMillis()
     var filterTab by remember { mutableIntStateOf(0) } // 0=全部, 1=游玩, 2=消费, 3=充值
     var showVoided by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
@@ -176,7 +181,11 @@ fun TransactionDetailsScreen(
                         TransactionCard(
                             item = item,
                             showMemberName = true,
-                            onVoidClick = onVoidTransaction
+                            nowMillis = nowMillis,
+                            onVoidClick = onVoidTransaction,
+                            onDeleteClick = onDeleteTransaction,
+                            onEditClick = onEditTransaction,
+                            onQuickExtendClick = onQuickExtendTransaction
                         )
                     }
 
