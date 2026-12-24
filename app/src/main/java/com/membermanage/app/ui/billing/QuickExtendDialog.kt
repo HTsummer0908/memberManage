@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -140,6 +141,20 @@ fun QuickExtendDialog(
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold
                     )
+                    val chipColors = FilterChipDefaults.filterChipColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        labelColor = MaterialTheme.colorScheme.onSurface,
+                        selectedContainerColor = SecondaryTeal.copy(alpha = 0.16f),
+                        selectedLabelColor = SecondaryTeal
+                    )
+                    val chipBorder = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = false,
+                        borderColor = MaterialTheme.colorScheme.outline,
+                        selectedBorderColor = SecondaryTeal.copy(alpha = 0.7f),
+                        borderWidth = 1.dp,
+                        selectedBorderWidth = 1.5.dp
+                    )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -149,12 +164,31 @@ fun QuickExtendDialog(
                             FilterChip(
                                 selected = selected,
                                 onClick = { selectedAddMinutes = mins },
+                                colors = chipColors,
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = MaterialTheme.colorScheme.outline,
+                                    selectedBorderColor = SecondaryTeal.copy(alpha = 0.7f),
+                                    borderWidth = 1.dp,
+                                    selectedBorderWidth = 1.5.dp
+                                ),
                                 label = { Text("+${QuickDurationPresets.formatLabel(mins)}") }
                             )
                         }
+                        val isCustomSelected = selectedAddMinutes != null && selectedAddMinutes !in effectiveDurations
                         FilterChip(
-                            selected = selectedAddMinutes != null && selectedAddMinutes !in effectiveDurations,
+                            selected = isCustomSelected,
                             onClick = { showCustomWheel = true },
+                            colors = chipColors,
+                            border = if (isCustomSelected) {
+                                FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = true,
+                                    selectedBorderColor = SecondaryTeal.copy(alpha = 0.7f),
+                                    selectedBorderWidth = 1.5.dp
+                                )
+                            } else chipBorder,
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.Default.Schedule,
@@ -165,7 +199,7 @@ fun QuickExtendDialog(
                             label = {
                                 val mins = selectedAddMinutes
                                 Text(
-                                    if (mins != null && mins !in effectiveDurations) {
+                                    if (isCustomSelected && mins != null) {
                                         "+${QuickDurationPresets.formatLabel(mins)}"
                                     } else {
                                         "自定义"

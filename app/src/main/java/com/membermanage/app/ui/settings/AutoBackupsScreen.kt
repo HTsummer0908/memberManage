@@ -140,7 +140,7 @@ fun AutoBackupsScreen(
                             )
                         }
                         Text(
-                            text = "• 每天首次打开应用自动执行一次，包含本地全部账本（不含密码等敏感信息）。\n• 仅保留最近 3 份，超出后自动清理最早的备份。\n• 保存于应用内部持久目录，覆盖更新应用不会丢失；若需卸载或换机，请点击「导出」留存副本。",
+                            text = "• 每天首次打开自动备份全部账本（不含密码信息）。\n• 仅保留最近 3 份，超出后自动清理最早的备份。\n• 保存于应用内部持久目录，覆盖更新不丢失；换机或卸载前可点击「导出」留存副本。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
