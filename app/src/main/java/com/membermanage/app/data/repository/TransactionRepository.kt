@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.membermanage.app.data.local.AppDatabase
 import com.membermanage.app.data.local.entity.BillingConfigWithRules
 import com.membermanage.app.data.local.entity.CustomerType
+import com.membermanage.app.data.local.entity.EntrySource
 import com.membermanage.app.data.local.entity.GameTagEntity
 import com.membermanage.app.data.local.entity.MemberEntity
 import com.membermanage.app.data.local.entity.PaymentMode
@@ -37,7 +38,9 @@ class TransactionRepository(private val db: AppDatabase) {
         memberId: Long,
         amountCents: Long,
         giftCents: Long = 0L,
-        note: String = ""
+        note: String = "",
+        entrySource: String = EntrySource.MANUAL,
+        aiSourceText: String = ""
     ): Result<Long> {
         if (amountCents <= 0L) {
             return Result.failure(IllegalArgumentException("充值金额必须大于 0"))
@@ -49,30 +52,83 @@ class TransactionRepository(private val db: AppDatabase) {
             db.withTransaction {
                 val member = memberDao.getMember(accountId, memberId)
                     ?: throw IllegalArgumentException("成员不存在")
-                val now = System.currentTimeMillis()
-                val newBalance = member.balanceCents + amountCents + giftCents
-                memberDao.update(
-                    member.copy(
-                        balanceCents = newBalance,
-                        totalRechargeCents = member.totalRechargeCents + amountCents,
-                        updatedAt = now
-                    )
-                )
-                txDao.insert(
-                    TransactionEntity(
-                        accountId = accountId,
-                        memberId = memberId,
-                        type = TransactionType.RECHARGE,
-                        paymentMode = PaymentMode.BALANCE,
-                        amountCents = amountCents,
-                        giftCents = giftCents,
-                        balanceAfterCents = newBalance,
-                        note = note.trim(),
-                        createdAt = now
-                    )
+                insertRechargeLocked(
+                    accountId = accountId,
+                    member = member,
+                    amountCents = amountCents,
+                    giftCents = giftCents,
+                    note = note,
+                    entrySource = entrySource,
+                    aiSourceText = aiSourceText
                 )
             }
         }
+    }
+
+    suspend fun createWalkInAndRecharge(
+        accountId: Long,
+        name: String,
+        amountCents: Long,
+        giftCents: Long = 0L,
+        note: String = "",
+        entrySource: String = EntrySource.MANUAL,
+        aiSourceText: String = ""
+    ): Result<Long> {
+        if (amountCents <= 0L) {
+            return Result.failure(IllegalArgumentException("充值金额必须大于 0"))
+        }
+        if (giftCents < 0L) {
+            return Result.failure(IllegalArgumentException("赠送金额不能为负数"))
+        }
+        return runCatching {
+            db.withTransaction {
+                val member = createWalkInMemberLocked(accountId = accountId, name = name)
+                insertRechargeLocked(
+                    accountId = accountId,
+                    member = member,
+                    amountCents = amountCents,
+                    giftCents = giftCents,
+                    note = note,
+                    entrySource = entrySource,
+                    aiSourceText = aiSourceText
+                )
+            }
+        }
+    }
+
+    private suspend fun insertRechargeLocked(
+        accountId: Long,
+        member: MemberEntity,
+        amountCents: Long,
+        giftCents: Long,
+        note: String,
+        entrySource: String,
+        aiSourceText: String
+    ): Long {
+        val now = System.currentTimeMillis()
+        val newBalance = member.balanceCents + amountCents + giftCents
+        memberDao.update(
+            member.copy(
+                balanceCents = newBalance,
+                totalRechargeCents = member.totalRechargeCents + amountCents,
+                updatedAt = now
+            )
+        )
+        return txDao.insert(
+            TransactionEntity(
+                accountId = accountId,
+                memberId = member.id,
+                type = TransactionType.RECHARGE,
+                paymentMode = PaymentMode.BALANCE,
+                amountCents = amountCents,
+                giftCents = giftCents,
+                balanceAfterCents = newBalance,
+                note = note.trim(),
+                createdAt = now,
+                entrySource = entrySource,
+                aiSourceText = aiSourceText
+            )
+        )
     }
 
     suspend fun recordPlayConsume(
@@ -86,7 +142,10 @@ class TransactionRepository(private val db: AppDatabase) {
         paymentMode: String = PaymentMode.BALANCE,
         note: String = "",
         configId: Long? = null,
-        selectedAddonNames: List<String> = emptyList()
+        selectedAddonNames: List<String> = emptyList(),
+        entrySource: String = EntrySource.MANUAL,
+        aiSourceText: String = "",
+        playSegmentsJson: String = ""
     ): Result<Long> {
         if (endTimeMillis <= startTimeMillis) {
             return Result.failure(IllegalArgumentException("结束时间必须晚于开始时间"))
@@ -109,7 +168,10 @@ class TransactionRepository(private val db: AppDatabase) {
                     billingResult = billingResult,
                     finalAmountCents = finalAmountCents,
                     paymentMode = paymentMode,
-                    note = note
+                    note = note,
+                    entrySource = entrySource,
+                    aiSourceText = aiSourceText,
+                    playSegmentsJson = playSegmentsJson
                 )
             }
         }
@@ -118,10 +180,10 @@ class TransactionRepository(private val db: AppDatabase) {
     suspend fun createWalkInAndRecordPlayConsume(
         accountId: Long,
         name: String,
-        phone: String,
-        source: String,
-        favoriteGame: String,
-        memberNote: String,
+        phone: String = "",
+        source: String = "",
+        favoriteGame: String = "",
+        memberNote: String = "",
         configName: String,
         startTimeMillis: Long,
         endTimeMillis: Long,
@@ -130,53 +192,27 @@ class TransactionRepository(private val db: AppDatabase) {
         paymentMode: String = PaymentMode.DIRECT_PAY,
         txNote: String = "",
         configId: Long? = null,
-        selectedAddonNames: List<String> = emptyList()
+        selectedAddonNames: List<String> = emptyList(),
+        entrySource: String = EntrySource.MANUAL,
+        aiSourceText: String = "",
+        playSegmentsJson: String = ""
     ): Result<Long> {
-        val trimmedName = name.trim()
-        if (trimmedName.isEmpty()) {
-            return Result.failure(IllegalArgumentException("临时客名称不能为空"))
-        }
         if (endTimeMillis <= startTimeMillis) {
             return Result.failure(IllegalArgumentException("结束时间必须晚于开始时间"))
         }
         if (finalAmountCents < 0L) {
             return Result.failure(IllegalArgumentException("消费金额不能为负数"))
         }
-        val trimmedGame = favoriteGame.trim()
         return runCatching {
             db.withTransaction {
-                val now = System.currentTimeMillis()
-                if (trimmedGame.isNotBlank()) {
-                    val existingTags = gameTagDao.getGameTagsOnce(accountId)
-                    if (existingTags.none { it.name.equals(trimmedGame, ignoreCase = true) }) {
-                        val nextOrder = (existingTags.maxOfOrNull { it.sortOrder } ?: -1) + 1
-                        gameTagDao.insert(
-                            GameTagEntity(
-                                accountId = accountId,
-                                name = trimmedGame,
-                                sortOrder = nextOrder
-                            )
-                        )
-                    }
-                }
-                val newMember = MemberEntity(
+                val insertedMember = createWalkInMemberLocked(
                     accountId = accountId,
-                    name = trimmedName,
-                    phone = phone.trim(),
-                    source = source.trim(),
-                    customerType = CustomerType.WALK_IN,
-                    favoriteGame = trimmedGame,
-                    note = memberNote.trim(),
-                    balanceCents = 0L,
-                    totalRechargeCents = 0L,
-                    totalConsumeCents = 0L,
-                    totalPlayMinutes = 0,
-                    isArchived = false,
-                    createdAt = now,
-                    updatedAt = now
+                    name = name,
+                    phone = phone,
+                    source = source,
+                    favoriteGame = favoriteGame,
+                    memberNote = memberNote
                 )
-                val newId = memberDao.insert(newMember)
-                val insertedMember = newMember.copy(id = newId)
                 insertPlayConsumeLocked(
                     accountId = accountId,
                     member = insertedMember,
@@ -188,10 +224,60 @@ class TransactionRepository(private val db: AppDatabase) {
                     billingResult = billingResult,
                     finalAmountCents = finalAmountCents,
                     paymentMode = paymentMode,
-                    note = txNote
+                    note = txNote,
+                    entrySource = entrySource,
+                    aiSourceText = aiSourceText,
+                    playSegmentsJson = playSegmentsJson
                 )
             }
         }
+    }
+
+    private suspend fun createWalkInMemberLocked(
+        accountId: Long,
+        name: String,
+        phone: String = "",
+        source: String = "",
+        favoriteGame: String = "",
+        memberNote: String = ""
+    ): MemberEntity {
+        val trimmedName = name.trim()
+        if (trimmedName.isEmpty()) {
+            throw IllegalArgumentException("临时客名称不能为空")
+        }
+        val trimmedGame = favoriteGame.trim()
+        val now = System.currentTimeMillis()
+        if (trimmedGame.isNotBlank()) {
+            val existingTags = gameTagDao.getGameTagsOnce(accountId)
+            if (existingTags.none { it.name.equals(trimmedGame, ignoreCase = true) }) {
+                val nextOrder = (existingTags.maxOfOrNull { it.sortOrder } ?: -1) + 1
+                gameTagDao.insert(
+                    GameTagEntity(
+                        accountId = accountId,
+                        name = trimmedGame,
+                        sortOrder = nextOrder
+                    )
+                )
+            }
+        }
+        val newMember = MemberEntity(
+            accountId = accountId,
+            name = trimmedName,
+            phone = phone.trim(),
+            source = source.trim(),
+            customerType = CustomerType.WALK_IN,
+            favoriteGame = trimmedGame,
+            note = memberNote.trim(),
+            balanceCents = 0L,
+            totalRechargeCents = 0L,
+            totalConsumeCents = 0L,
+            totalPlayMinutes = 0,
+            isArchived = false,
+            createdAt = now,
+            updatedAt = now
+        )
+        val newId = memberDao.insert(newMember)
+        return newMember.copy(id = newId)
     }
 
     private suspend fun insertPlayConsumeLocked(
@@ -205,7 +291,10 @@ class TransactionRepository(private val db: AppDatabase) {
         billingResult: BillingResult,
         finalAmountCents: Long,
         paymentMode: String,
-        note: String
+        note: String,
+        entrySource: String,
+        aiSourceText: String,
+        playSegmentsJson: String
     ): Long {
         val now = System.currentTimeMillis()
         val newBalance = if (paymentMode == PaymentMode.DIRECT_PAY) {
@@ -239,7 +328,10 @@ class TransactionRepository(private val db: AppDatabase) {
                 note = note.trim(),
                 createdAt = now,
                 configId = configId,
-                selectedAddonNamesJson = PlayBillPolicy.encodeAddonNames(selectedAddonNames)
+                selectedAddonNamesJson = PlayBillPolicy.encodeAddonNames(selectedAddonNames),
+                entrySource = entrySource,
+                aiSourceText = aiSourceText,
+                playSegmentsJson = playSegmentsJson
             )
         )
     }
@@ -256,6 +348,7 @@ class TransactionRepository(private val db: AppDatabase) {
         finalAmountCents: Long,
         paymentMode: String,
         note: String,
+        playSegmentsJson: String = "",
         nowMillis: Long = System.currentTimeMillis()
     ): Result<Unit> {
         if (endTimeMillis <= startTimeMillis) {
@@ -285,6 +378,7 @@ class TransactionRepository(private val db: AppDatabase) {
                     finalAmountCents = finalAmountCents,
                     paymentMode = paymentMode,
                     note = note,
+                    playSegmentsJson = playSegmentsJson.ifBlank { oldTx.playSegmentsJson },
                     nowMillis = nowMillis
                 )
             }
@@ -351,6 +445,7 @@ class TransactionRepository(private val db: AppDatabase) {
                     finalAmountCents = finalAmountCents,
                     paymentMode = oldTx.paymentMode,
                     note = oldTx.note,
+                    playSegmentsJson = oldTx.playSegmentsJson,
                     nowMillis = nowMillis
                 )
             }
@@ -369,6 +464,7 @@ class TransactionRepository(private val db: AppDatabase) {
         finalAmountCents: Long,
         paymentMode: String,
         note: String,
+        playSegmentsJson: String,
         nowMillis: Long
     ) {
         val newBalance = PlayBillPolicy.calculateAdjustedBalance(
@@ -409,6 +505,7 @@ class TransactionRepository(private val db: AppDatabase) {
                 calculatedCents = billingResult.totalCents,
                 feeBreakdownJson = json.encodeToString(billingResult.segments),
                 note = note.trim(),
+                playSegmentsJson = playSegmentsJson,
                 updatedAt = nowMillis
             )
         )
@@ -419,7 +516,9 @@ class TransactionRepository(private val db: AppDatabase) {
         memberId: Long,
         amountCents: Long,
         paymentMode: String = PaymentMode.BALANCE,
-        note: String = ""
+        note: String = "",
+        entrySource: String = EntrySource.MANUAL,
+        aiSourceText: String = ""
     ): Result<Long> {
         if (amountCents <= 0L) {
             return Result.failure(IllegalArgumentException("消费金额必须大于 0"))
@@ -428,34 +527,84 @@ class TransactionRepository(private val db: AppDatabase) {
             db.withTransaction {
                 val member = memberDao.getMember(accountId, memberId)
                     ?: throw IllegalArgumentException("成员不存在")
-                val now = System.currentTimeMillis()
-                val newBalance = if (paymentMode == PaymentMode.DIRECT_PAY) {
-                    member.balanceCents
-                } else {
-                    member.balanceCents - amountCents
-                }
-                memberDao.update(
-                    member.copy(
-                        balanceCents = newBalance,
-                        totalConsumeCents = member.totalConsumeCents + amountCents,
-                        updatedAt = now
-                    )
-                )
-                txDao.insert(
-                    TransactionEntity(
-                        accountId = accountId,
-                        memberId = memberId,
-                        type = TransactionType.MANUAL_CONSUME,
-                        paymentMode = paymentMode,
-                        amountCents = amountCents,
-                        balanceAfterCents = newBalance,
-                        calculatedCents = amountCents,
-                        note = note.trim(),
-                        createdAt = now
-                    )
+                insertManualConsumeLocked(
+                    accountId = accountId,
+                    member = member,
+                    amountCents = amountCents,
+                    paymentMode = paymentMode,
+                    note = note,
+                    entrySource = entrySource,
+                    aiSourceText = aiSourceText
                 )
             }
         }
+    }
+
+    suspend fun createWalkInAndManualConsume(
+        accountId: Long,
+        name: String,
+        amountCents: Long,
+        paymentMode: String = PaymentMode.DIRECT_PAY,
+        note: String = "",
+        entrySource: String = EntrySource.MANUAL,
+        aiSourceText: String = ""
+    ): Result<Long> {
+        if (amountCents <= 0L) {
+            return Result.failure(IllegalArgumentException("消费金额必须大于 0"))
+        }
+        return runCatching {
+            db.withTransaction {
+                val member = createWalkInMemberLocked(accountId = accountId, name = name)
+                insertManualConsumeLocked(
+                    accountId = accountId,
+                    member = member,
+                    amountCents = amountCents,
+                    paymentMode = paymentMode,
+                    note = note,
+                    entrySource = entrySource,
+                    aiSourceText = aiSourceText
+                )
+            }
+        }
+    }
+
+    private suspend fun insertManualConsumeLocked(
+        accountId: Long,
+        member: MemberEntity,
+        amountCents: Long,
+        paymentMode: String,
+        note: String,
+        entrySource: String,
+        aiSourceText: String
+    ): Long {
+        val now = System.currentTimeMillis()
+        val newBalance = if (paymentMode == PaymentMode.DIRECT_PAY) {
+            member.balanceCents
+        } else {
+            member.balanceCents - amountCents
+        }
+        memberDao.update(
+            member.copy(
+                balanceCents = newBalance,
+                totalConsumeCents = member.totalConsumeCents + amountCents,
+                updatedAt = now
+            )
+        )
+        return txDao.insert(
+            TransactionEntity(
+                accountId = accountId,
+                memberId = member.id,
+                type = TransactionType.MANUAL_CONSUME,
+                paymentMode = paymentMode,
+                amountCents = amountCents,
+                balanceAfterCents = newBalance,
+                calculatedCents = amountCents,
+                note = note.trim(),
+                createdAt = now,
+                entrySource = entrySource,
+                aiSourceText = aiSourceText
+            )
+        )
     }
 
     suspend fun voidTransaction(accountId: Long, txId: Long): Result<Unit> {

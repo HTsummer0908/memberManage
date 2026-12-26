@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.membermanage.app.data.local.entity.EntrySource
 import com.membermanage.app.data.local.entity.TransactionType
 import com.membermanage.app.data.local.entity.TransactionWithMember
 import com.membermanage.app.ui.components.LedgerCard
@@ -59,13 +60,15 @@ fun TransactionDetailsScreen(
     val nowMillis = rememberCurrentTimeMillis()
     var filterTab by remember { mutableIntStateOf(0) } // 0=全部, 1=游玩, 2=消费, 3=充值
     var showVoided by remember { mutableStateOf(false) }
+    var onlyAiEntries by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
-    var displayLimit by remember(filterTab, showVoided, search) { mutableIntStateOf(PAGE_SIZE) }
+    var displayLimit by remember(filterTab, showVoided, onlyAiEntries, search) { mutableIntStateOf(PAGE_SIZE) }
 
-    val filtered = remember(transactions, filterTab, showVoided, search) {
+    val filtered = remember(transactions, filterTab, showVoided, onlyAiEntries, search) {
         transactions.filter { item ->
             val tx = item.transaction
             val matchesVoid = showVoided || !tx.isVoided
+            val matchesAi = !onlyAiEntries || tx.entrySource == EntrySource.AI_ASSISTANT
             val matchesType = when (filterTab) {
                 1 -> tx.type == TransactionType.PLAY_CONSUME
                 2 -> tx.type == TransactionType.MANUAL_CONSUME
@@ -74,8 +77,9 @@ fun TransactionDetailsScreen(
             }
             val matchesSearch = search.isBlank() ||
                 item.memberName.contains(search, ignoreCase = true) ||
-                tx.note.contains(search, ignoreCase = true)
-            matchesVoid && matchesType && matchesSearch
+                tx.note.contains(search, ignoreCase = true) ||
+                tx.aiSourceText.contains(search, ignoreCase = true)
+            matchesVoid && matchesAi && matchesType && matchesSearch
         }
     }
 
@@ -113,12 +117,21 @@ fun TransactionDetailsScreen(
                     }
                 },
                 actions = {
-                    FilterChip(
-                        selected = showVoided,
-                        onClick = { showVoided = !showVoided },
-                        label = { Text("含撤销") },
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.padding(end = 12.dp)
-                    )
+                    ) {
+                        FilterChip(
+                            selected = onlyAiEntries,
+                            onClick = { onlyAiEntries = !onlyAiEntries },
+                            label = { Text("AI记账") }
+                        )
+                        FilterChip(
+                            selected = showVoided,
+                            onClick = { showVoided = !showVoided },
+                            label = { Text("含撤销") }
+                        )
+                    }
                 }
             )
         }

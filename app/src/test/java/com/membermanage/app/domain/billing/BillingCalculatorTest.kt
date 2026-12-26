@@ -248,4 +248,35 @@ class BillingCalculatorTest {
         )
         assertNotNull(BillingCalculator.validateAddons(blankName))
     }
+
+    @Test
+    fun `calculateMultiSegment sums cross-mode segments and order-level addons`() {
+        val casualCfg = baseConfig(unitMinutes = 30, defaultPriceCents = 2000L).copy(id = 1L, name = "休闲模式")
+        val competitiveCfg = baseConfig(unitMinutes = 30, defaultPriceCents = 3000L).copy(id = 2L, name = "竞技模式")
+        val addon = BillingAddonEntity(
+            id = 10L,
+            accountId = 1L,
+            configId = 1L,
+            name = "可乐畅饮",
+            extraHourlyPriceCents = 200L
+        )
+        val t0 = LocalDateTime.of(2026, 12, 26, 19, 0)
+        val t1 = LocalDateTime.of(2026, 12, 26, 20, 30) // 1.5h * 20 = 3000
+        val t2 = LocalDateTime.of(2026, 12, 26, 22, 30) // 2.0h * 30 = 6000
+
+        val result = BillingCalculator.calculateMultiSegment(
+            segments = listOf(
+                PlaySegmentInput(t0, t1, casualCfg, emptyList()),
+                PlaySegmentInput(t1, t2, competitiveCfg, emptyList())
+            ),
+            selectedAddons = listOf(addon)
+        )
+
+        assertEquals(210, result.actualMinutes)
+        assertEquals(210, result.billedMinutes)
+        assertEquals(9000L, result.baseTotalCents)
+        assertEquals(700L, result.addonTotalCents) // 3.5h * 200
+        assertEquals(9700L, result.totalCents)
+        assertEquals(3, result.segments.size)
+    }
 }

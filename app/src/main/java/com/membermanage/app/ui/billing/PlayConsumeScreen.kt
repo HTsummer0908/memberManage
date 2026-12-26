@@ -23,7 +23,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Schedule
@@ -49,6 +51,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -68,6 +71,8 @@ import com.membermanage.app.data.local.entity.TransactionWithMember
 import com.membermanage.app.domain.billing.BillingCalculator
 import com.membermanage.app.domain.billing.BillingResult
 import com.membermanage.app.domain.billing.PlayBillPolicy
+import com.membermanage.app.domain.billing.PlaySegmentInput
+import com.membermanage.app.domain.billing.PlaySegmentRecord
 import com.membermanage.app.domain.billing.QuickDurationPresets
 import com.membermanage.app.ui.components.BillingConfigPickerSheet
 import com.membermanage.app.ui.components.ClockTimePickerDialog
@@ -78,17 +83,30 @@ import com.membermanage.app.ui.components.SearchableTagPickerSheet
 import com.membermanage.app.ui.components.SegmentedPillBar
 import com.membermanage.app.ui.components.SelectorTriggerRow
 import com.membermanage.app.ui.components.SimpleDatePickerDialog
+import com.membermanage.app.ui.components.StatusPill
 import com.membermanage.app.ui.theme.ArrearsRed
 import com.membermanage.app.ui.theme.ExpenseOrange
 import com.membermanage.app.ui.theme.IncomeGreen
+import com.membermanage.app.ui.theme.PrimaryBlue
 import com.membermanage.app.ui.theme.SecondaryTeal
 import com.membermanage.app.util.Formatters
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
+import java.util.UUID
+
+private data class ExtraPlaySegmentDraft(
+    val id: String,
+    val configId: Long,
+    val durationMinutes: Int
+)
+
+private val playSegmentJsonCodec = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -115,7 +133,8 @@ fun PlayConsumeScreen(
         billingResult: BillingResult,
         finalAmountCents: Long,
         paymentMode: String,
-        note: String
+        note: String,
+        playSegmentsJson: String
     ) -> Unit,
     onConfirmWalkIn: (
         name: String,
@@ -131,7 +150,8 @@ fun PlayConsumeScreen(
         billingResult: BillingResult,
         finalAmountCents: Long,
         paymentMode: String,
-        txNote: String
+        txNote: String,
+        playSegmentsJson: String
     ) -> Unit,
     onConfirmEdit: (
         txId: Long,
@@ -143,8 +163,9 @@ fun PlayConsumeScreen(
         billingResult: BillingResult,
         finalAmountCents: Long,
         paymentMode: String,
-        note: String
-    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> }
+        note: String,
+        playSegmentsJson: String
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _ -> }
 ) {
     val editTx = editingTransaction?.transaction
     val isEditMode = editTx != null
@@ -216,12 +237,21 @@ fun PlayConsumeScreen(
         }
     }
 
+    val savedSegmentRecords = remember(editTx?.id, editTx?.playSegmentsJson) {
+        val raw = editTx?.playSegmentsJson.orEmpty()
+        if (raw.isBlank()) emptyList()
+        else runCatching { playSegmentJsonCodec.decodeFromString<List<PlaySegmentRecord>>(raw) }.getOrDefault(emptyList())
+    }
+
     // Billing config
     var selectedConfigId by remember(billingConfigs, editTx?.id) {
-        val initialCfg = if (editTx != null) {
-            PlayBillPolicy.resolveConfigForTransaction(editTx, billingConfigs)
-        } else {
-            null
+        val initialCfg = when {
+            savedSegmentRecords.isNotEmpty() -> {
+                billingConfigs.firstOrNull { it.config.id == savedSegmentRecords.first().configId }
+                    ?: billingConfigs.firstOrNull { it.config.name == savedSegmentRecords.first().configName }
+            }
+            editTx != null -> PlayBillPolicy.resolveConfigForTransaction(editTx, billingConfigs)
+            else -> null
         }
         mutableStateOf(
             initialCfg?.config?.id
@@ -259,20 +289,43 @@ fun PlayConsumeScreen(
         initializedAddonConfigId = cfgId
     }
 
-    // Start & End times (completely decoupled date and time pickers)
+    // Start & End times for primary (or first) segment
     val nowTruncated = remember { LocalDateTime.now().truncatedTo(ChronoUnit.MINUTES) }
     var startTime by remember(editTx?.id) {
-        val initStart = editTx?.startTimeMillis?.let {
+        val initStartMillis = savedSegmentRecords.firstOrNull()?.startMillis ?: editTx?.startTimeMillis
+        val initStart = initStartMillis?.let {
             LocalDateTime.ofInstant(Instant.ofEpochMilli(it), zone).truncatedTo(ChronoUnit.MINUTES)
         } ?: nowTruncated.minusHours(1)
         mutableStateOf(initStart)
     }
     var endTime by remember(editTx?.id) {
-        val initEnd = editTx?.endTimeMillis?.let {
+        val initEndMillis = savedSegmentRecords.firstOrNull()?.endMillis ?: editTx?.endTimeMillis
+        val initEnd = initEndMillis?.let {
             LocalDateTime.ofInstant(Instant.ofEpochMilli(it), zone).truncatedTo(ChronoUnit.MINUTES)
         } ?: nowTruncated
         mutableStateOf(initEnd)
     }
+
+    // Optional contiguous cross-mode segments (段 2, 段 3...)
+    var extraSegments by remember(editTx?.id, billingConfigs) {
+        val initExtras = if (savedSegmentRecords.size > 1) {
+            savedSegmentRecords.drop(1).map { rec ->
+                val matchedCfgId = billingConfigs.firstOrNull { it.config.id == rec.configId }?.config?.id
+                    ?: billingConfigs.firstOrNull { it.config.name == rec.configName }?.config?.id
+                    ?: billingConfigs.firstOrNull()?.config?.id
+                    ?: rec.configId
+                val mins = ((rec.endMillis - rec.startMillis) / 60_000L).toInt().coerceAtLeast(30)
+                ExtraPlaySegmentDraft(
+                    id = UUID.randomUUID().toString(),
+                    configId = matchedCfgId,
+                    durationMinutes = mins
+                )
+            }
+        } else emptyList()
+        mutableStateOf(initExtras)
+    }
+    var pickingExtraConfigIndex by remember { mutableIntStateOf(-1) }
+    var pickingExtraDurationIndex by remember { mutableIntStateOf(-1) }
 
     var showStartDatePicker by remember { mutableStateOf(false) }
     var showStartTimePicker by remember { mutableStateOf(false) }
@@ -299,21 +352,39 @@ fun PlayConsumeScreen(
         selectedConfig?.addons?.filter { it.id in selectedAddonIds }.orEmpty()
     }
 
-    val billingResult = remember(startTime, endTime, selectedConfig, selectedAddons) {
-        if (selectedConfig == null || !endTime.isAfter(startTime)) {
-            BillingResult(0, 0, 0L, emptyList())
-        } else {
-            BillingCalculator.calculate(
-                startTime,
-                endTime,
-                selectedConfig.config,
-                selectedConfig.rules,
-                selectedAddons
-            )
+    val segmentInputs = remember(startTime, endTime, selectedConfig, extraSegments, billingConfigs) {
+        val baseCfg = selectedConfig ?: return@remember emptyList()
+        if (!endTime.isAfter(startTime)) return@remember emptyList()
+        buildList {
+            add(PlaySegmentInput(startTime, endTime, baseCfg.config, baseCfg.rules))
+            var cursor = endTime
+            for (extra in extraSegments) {
+                val cfg = billingConfigs.firstOrNull { it.config.id == extra.configId } ?: baseCfg
+                val nextEnd = cursor.plusMinutes(extra.durationMinutes.toLong().coerceAtLeast(1L))
+                add(PlaySegmentInput(cursor, nextEnd, cfg.config, cfg.rules))
+                cursor = nextEnd
+            }
         }
     }
 
-    LaunchedEffect(billingResult.totalCents, startTime, endTime, selectedConfigId, selectedAddonIds) {
+    val overallEndTime = remember(segmentInputs, endTime) {
+        segmentInputs.lastOrNull()?.end ?: endTime
+    }
+
+    val combinedConfigName = remember(segmentInputs, selectedConfig) {
+        if (segmentInputs.isEmpty()) selectedConfig?.config?.name.orEmpty()
+        else segmentInputs.map { it.config.name }.distinct().joinToString(" + ")
+    }
+
+    val billingResult = remember(segmentInputs, selectedAddons) {
+        if (segmentInputs.isEmpty()) {
+            BillingResult(0, 0, 0L, emptyList())
+        } else {
+            BillingCalculator.calculateMultiSegment(segmentInputs, selectedAddons)
+        }
+    }
+
+    LaunchedEffect(billingResult.totalCents, startTime, endTime, selectedConfigId, selectedAddonIds, extraSegments) {
         if (!userEditedAmount) {
             finalAmountInput = Formatters.formatCentsInput(billingResult.totalCents)
         }
@@ -674,13 +745,13 @@ fun PlayConsumeScreen(
                                 }
                                 addons.forEach { addon ->
                                     val checked = addon.id in selectedAddonIds
-                                    val preview = remember(startTime, endTime, selectedConfig, addon) {
-                                        if (!endTime.isAfter(startTime)) {
+                                    val preview = remember(startTime, overallEndTime, selectedConfig, addon) {
+                                        if (!overallEndTime.isAfter(startTime)) {
                                             null
                                         } else {
                                             BillingCalculator.previewAddonForRange(
                                                 startTime,
-                                                endTime,
+                                                overallEndTime,
                                                 selectedConfig.config,
                                                 addon
                                             )
@@ -926,6 +997,118 @@ fun PlayConsumeScreen(
                                         Text("从开始顺延 1 小时", style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
+                            }
+                        }
+
+                        // Optional contiguous cross-mode segments (e.g., 休闲 -> 竞技)
+                        if (billingConfigs.isNotEmpty() && endTime.isAfter(startTime)) {
+                            if (extraSegments.isNotEmpty()) {
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                Text(
+                                    text = "后续交叉模式段（连续衔接）",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                var cursor = endTime
+                                extraSegments.forEachIndexed { idx, extra ->
+                                    val segStart = cursor
+                                    val segEnd = segStart.plusMinutes(extra.durationMinutes.toLong())
+                                    cursor = segEnd
+                                    val segCfg = billingConfigs.firstOrNull { it.config.id == extra.configId } ?: selectedConfig
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    StatusPill(
+                                                        text = "第 ${idx + 2} 段",
+                                                        containerColor = PrimaryBlue.copy(alpha = 0.14f),
+                                                        contentColor = PrimaryBlue
+                                                    )
+                                                    Text(
+                                                        text = "${segStart.format(timeFmt)} ~ ${segEnd.format(timeFmt)} (${Formatters.formatDuration(extra.durationMinutes)})",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = {
+                                                        extraSegments = extraSegments.toMutableList().apply { removeAt(idx) }
+                                                        userEditedAmount = false
+                                                    },
+                                                    modifier = Modifier.size(28.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.DeleteOutline,
+                                                        contentDescription = "删除分段",
+                                                        modifier = Modifier.size(18.dp),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = { pickingExtraConfigIndex = idx },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(
+                                                        text = segCfg?.config?.name ?: "选方案",
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { pickingExtraDurationIndex = idx },
+                                                    shape = RoundedCornerShape(10.dp)
+                                                ) {
+                                                    Icon(Icons.Default.AccessTime, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("改时长")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    val lastCfgId = extraSegments.lastOrNull()?.configId ?: selectedConfig?.config?.id ?: billingConfigs.first().config.id
+                                    val nextCfg = billingConfigs.firstOrNull { it.config.id != lastCfgId } ?: billingConfigs.first()
+                                    extraSegments = extraSegments + ExtraPlaySegmentDraft(
+                                        id = UUID.randomUUID().toString(),
+                                        configId = nextCfg.config.id,
+                                        durationMinutes = 60
+                                    )
+                                    userEditedAmount = false
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("添加下一段交叉模式")
                             }
                         }
                     }
@@ -1264,6 +1447,45 @@ fun PlayConsumeScreen(
         )
     }
 
+    if (pickingExtraConfigIndex in extraSegments.indices) {
+        val current = extraSegments[pickingExtraConfigIndex]
+        BillingConfigPickerSheet(
+            configs = billingConfigs,
+            selectedConfigId = current.configId,
+            onSelect = { chosen ->
+                extraSegments = extraSegments.toMutableList().apply {
+                    set(pickingExtraConfigIndex, current.copy(configId = chosen.config.id))
+                }
+                userEditedAmount = false
+            },
+            onDismiss = { pickingExtraConfigIndex = -1 }
+        )
+    }
+
+    if (pickingExtraDurationIndex in extraSegments.indices) {
+        val idx = pickingExtraDurationIndex
+        val current = extraSegments[idx]
+        var segStart = endTime
+        for (i in 0 until idx) {
+            segStart = segStart.plusMinutes(extraSegments[i].durationMinutes.toLong())
+        }
+        DurationWheelPickerDialog(
+            initialHours = current.durationMinutes / 60,
+            initialMinutes = current.durationMinutes % 60,
+            startTime = segStart,
+            title = "设置第 ${idx + 2} 段时长",
+            onDismiss = { pickingExtraDurationIndex = -1 },
+            onConfirm = { h, m ->
+                val mins = (h * 60 + m).coerceAtLeast(1)
+                extraSegments = extraSegments.toMutableList().apply {
+                    set(idx, current.copy(durationMinutes = mins))
+                }
+                userEditedAmount = false
+                pickingExtraDurationIndex = -1
+            }
+        )
+    }
+
     if (showConfirmDialog && selectedConfig != null && parsedFinalAmountCents != null) {
         val customerLabel = when {
             isEditMode -> selectedMember?.name ?: editingTransaction?.memberName.orEmpty()
@@ -1290,9 +1512,9 @@ fun PlayConsumeScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text("客户：$customerLabel", fontWeight = FontWeight.SemiBold)
-                    Text("方案：${selectedConfig.config.name}", style = MaterialTheme.typography.bodySmall)
+                    Text("方案：$combinedConfigName", style = MaterialTheme.typography.bodySmall)
                     Text(
-                        text = "时间段：${startTime.format(dateTimePreviewFmt)} ~ ${endTime.format(dateTimePreviewFmt)}",
+                        text = "时间段：${startTime.format(dateTimePreviewFmt)} ~ ${overallEndTime.format(dateTimePreviewFmt)}",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text(
@@ -1385,19 +1607,36 @@ fun PlayConsumeScreen(
                     onClick = {
                         showConfirmDialog = false
                         val startMillis = startTime.atZone(zone).toInstant().toEpochMilli()
-                        val endMillis = endTime.atZone(zone).toInstant().toEpochMilli()
+                        val endMillis = overallEndTime.atZone(zone).toInstant().toEpochMilli()
+                        val segmentsJson = if (segmentInputs.size > 1) {
+                            val records = segmentInputs.map { inp ->
+                                val res = BillingCalculator.calculate(inp.start, inp.end, inp.config, inp.rules)
+                                PlaySegmentRecord(
+                                    configId = inp.config.id,
+                                    configName = inp.config.name,
+                                    startMillis = inp.start.atZone(zone).toInstant().toEpochMilli(),
+                                    endMillis = inp.end.atZone(zone).toInstant().toEpochMilli(),
+                                    actualMinutes = res.actualMinutes,
+                                    billedMinutes = res.billedMinutes,
+                                    baseAmountCents = res.baseTotalCents
+                                )
+                            }
+                            playSegmentJsonCodec.encodeToString(records)
+                        } else ""
+
                         if (isEditMode && editTx != null) {
                             onConfirmEdit(
                                 editTx.id,
                                 selectedConfig.config.id,
-                                selectedConfig.config.name,
+                                combinedConfigName,
                                 addonNames,
                                 startMillis,
                                 endMillis,
                                 billingResult,
                                 parsedFinalAmountCents,
                                 paymentMode,
-                                note
+                                note,
+                                segmentsJson
                             )
                         } else if (isWalkInMode) {
                             val finalName = walkInName.trim().ifEmpty { autoWalkInName }
@@ -1408,28 +1647,30 @@ fun PlayConsumeScreen(
                                 walkInGame,
                                 "",
                                 selectedConfig.config.id,
-                                selectedConfig.config.name,
+                                combinedConfigName,
                                 addonNames,
                                 startMillis,
                                 endMillis,
                                 billingResult,
                                 parsedFinalAmountCents,
                                 paymentMode,
-                                note
+                                note,
+                                segmentsJson
                             )
                         } else {
                             val member = selectedMember ?: return@TextButton
                             onConfirmExisting(
                                 member.id,
                                 selectedConfig.config.id,
-                                selectedConfig.config.name,
+                                combinedConfigName,
                                 addonNames,
                                 startMillis,
                                 endMillis,
                                 billingResult,
                                 parsedFinalAmountCents,
                                 paymentMode,
-                                note
+                                note,
+                                segmentsJson
                             )
                         }
                     },

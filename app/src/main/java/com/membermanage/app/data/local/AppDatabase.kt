@@ -7,12 +7,14 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.membermanage.app.data.local.dao.AccountDao
+import com.membermanage.app.data.local.dao.AiMessageDao
 import com.membermanage.app.data.local.dao.BillingDao
 import com.membermanage.app.data.local.dao.CustomerSourceDao
 import com.membermanage.app.data.local.dao.GameTagDao
 import com.membermanage.app.data.local.dao.MemberDao
 import com.membermanage.app.data.local.dao.TransactionDao
 import com.membermanage.app.data.local.entity.AccountEntity
+import com.membermanage.app.data.local.entity.AiChatMessageEntity
 import com.membermanage.app.data.local.entity.BillingAddonEntity
 import com.membermanage.app.data.local.entity.BillingConfigEntity
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
@@ -30,9 +32,10 @@ import com.membermanage.app.data.local.entity.TransactionEntity
         BillingConfigEntity::class,
         PriceRuleEntity::class,
         BillingAddonEntity::class,
-        TransactionEntity::class
+        TransactionEntity::class,
+        AiChatMessageEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -42,6 +45,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun gameTagDao(): GameTagDao
     abstract fun billingDao(): BillingDao
     abstract fun transactionDao(): TransactionDao
+    abstract fun aiMessageDao(): AiMessageDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -130,13 +134,37 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE transactions ADD COLUMN entry_source TEXT NOT NULL DEFAULT 'MANUAL'")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN ai_source_text TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN play_segments_json TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS ai_messages (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        account_id INTEGER NOT NULL,
+                        client_id TEXT NOT NULL,
+                        role TEXT NOT NULL,
+                        text TEXT NOT NULL,
+                        query_card_json TEXT NOT NULL DEFAULT '',
+                        drafts_json TEXT NOT NULL DEFAULT '',
+                        created_at INTEGER NOT NULL,
+                        FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_ai_messages_account_id_created_at ON ai_messages(account_id, created_at)")
+            }
+        }
+
         fun create(context: Context): AppDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 AppDatabase::class.java,
                 "member_manage.db"
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
         }
     }

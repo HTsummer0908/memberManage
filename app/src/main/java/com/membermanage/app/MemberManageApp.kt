@@ -1,10 +1,12 @@
 package com.membermanage.app
 
 import android.app.Application
+import com.membermanage.app.data.ai.AiLlmClient
 import com.membermanage.app.data.backup.AutoBackupManager
 import com.membermanage.app.data.backup.BackupManager
 import com.membermanage.app.data.local.AppDatabase
 import com.membermanage.app.data.repository.AccountRepository
+import com.membermanage.app.data.repository.AiAssistantRepository
 import com.membermanage.app.data.repository.BillingRepository
 import com.membermanage.app.data.repository.CustomerSourceRepository
 import com.membermanage.app.data.repository.GameTagRepository
@@ -22,6 +24,8 @@ class AppContainer(application: Application) {
     val gameTagRepository: GameTagRepository = GameTagRepository(database)
     val billingRepository: BillingRepository = BillingRepository(database)
     val transactionRepository: TransactionRepository = TransactionRepository(database)
+    val aiAssistantRepository: AiAssistantRepository = AiAssistantRepository(database)
+    val aiLlmClient: AiLlmClient = AiLlmClient()
     val backupManager: BackupManager = BackupManager(database)
     val autoBackupManager: AutoBackupManager = AutoBackupManager(application, database, backupManager, sessionPreferences)
     val appUpdateManager: AppUpdateManager = AppUpdateManager(application)

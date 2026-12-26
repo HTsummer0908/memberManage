@@ -7,6 +7,7 @@ import com.membermanage.app.data.local.entity.BillingAddonEntity
 import com.membermanage.app.data.local.entity.BillingConfigEntity
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
 import com.membermanage.app.data.local.entity.CustomerType
+import com.membermanage.app.data.local.entity.EntrySource
 import com.membermanage.app.data.local.entity.GameTagEntity
 import com.membermanage.app.data.local.entity.MemberEntity
 import com.membermanage.app.data.local.entity.PaymentMode
@@ -38,7 +39,7 @@ data class BackupGameTag(
 @Serializable
 data class AccountBackupPayload(
     val schemaVersion: Int = 2,
-    val formatRevision: Int = 5,
+    val formatRevision: Int = 6,
     val exportedAt: Long,
     val accountUsername: String,
     val accountDisplayName: String,
@@ -122,7 +123,10 @@ data class BackupTransaction(
     val deletedAt: Long? = null,
     val updatedAt: Long? = null,
     val configId: Long? = null,
-    val selectedAddonNamesJson: String = ""
+    val selectedAddonNamesJson: String = "",
+    val entrySource: String = EntrySource.MANUAL,
+    val aiSourceText: String = "",
+    val playSegmentsJson: String = ""
 )
 
 data class BackupPreviewInfo(
@@ -176,7 +180,7 @@ class BackupManager(private val db: AppDatabase) {
 
             AccountBackupPayload(
                 schemaVersion = 2,
-                formatRevision = 5,
+                formatRevision = 6,
                 exportedAt = System.currentTimeMillis(),
                 accountUsername = account.username,
                 accountDisplayName = account.displayName,
@@ -250,7 +254,10 @@ class BackupManager(private val db: AppDatabase) {
                         deletedAt = t.deletedAt,
                         updatedAt = t.updatedAt,
                         configId = t.configId,
-                        selectedAddonNamesJson = t.selectedAddonNamesJson
+                        selectedAddonNamesJson = t.selectedAddonNamesJson,
+                        entrySource = t.entrySource,
+                        aiSourceText = t.aiSourceText,
+                        playSegmentsJson = t.playSegmentsJson
                     )
                 },
                 customerSources = sources.map { s ->
@@ -512,7 +519,10 @@ class BackupManager(private val db: AppDatabase) {
                     deletedAt = t.deletedAt,
                     updatedAt = t.updatedAt,
                     configId = mappedConfigId,
-                    selectedAddonNamesJson = t.selectedAddonNamesJson
+                    selectedAddonNamesJson = t.selectedAddonNamesJson,
+                    entrySource = t.entrySource,
+                    aiSourceText = t.aiSourceText,
+                    playSegmentsJson = t.playSegmentsJson
                 )
             )
             restoredTxCount++

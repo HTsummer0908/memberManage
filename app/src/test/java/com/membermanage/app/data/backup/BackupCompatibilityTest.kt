@@ -1,6 +1,7 @@
 package com.membermanage.app.data.backup
 
 import com.membermanage.app.data.local.entity.CustomerType
+import com.membermanage.app.data.local.entity.EntrySource
 import com.membermanage.app.data.local.entity.PaymentMode
 import com.membermanage.app.domain.billing.BillingSegment
 import com.membermanage.app.domain.billing.QuickDurationPresets
@@ -71,7 +72,7 @@ class BackupCompatibilityTest {
         val decoded = compatJson.decodeFromString<AccountBackupPayload>(legacyV1Json)
 
         assertEquals(1, decoded.schemaVersion)
-        assertEquals(5, decoded.formatRevision)
+        assertEquals(6, decoded.formatRevision)
         assertTrue(decoded.gameTags.isEmpty())
         assertTrue(decoded.customerSources.isEmpty())
         assertEquals(QuickDurationPresets.DEFAULT_MINUTES, decoded.quickDurations)
@@ -82,10 +83,13 @@ class BackupCompatibilityTest {
         assertEquals(false, decoded.transactions.single().isDeleted)
         assertEquals(null, decoded.transactions.single().deletedAt)
         assertEquals("", decoded.transactions.single().selectedAddonNamesJson)
+        assertEquals(EntrySource.MANUAL, decoded.transactions.single().entrySource)
+        assertEquals("", decoded.transactions.single().aiSourceText)
+        assertEquals("", decoded.transactions.single().playSegmentsJson)
     }
 
     @Test
-    fun `v5 backup payload exports schemaVersion 2 and preserves addons, quickDurations, and deleted flags`() {
+    fun `v6 backup payload exports schemaVersion 2 and preserves addons, quickDurations, aiSource, and deleted flags`() {
         val segments = listOf(
             BillingSegment(label = "日场", rangeText = "17:00-18:00", minutes = 60, hourlyPriceCents = 2000L, amountCents = 2000L),
             BillingSegment(label = "[附加] 夜场费", rangeText = "18:00-19:00", minutes = 60, hourlyPriceCents = 500L, amountCents = 500L, isAddon = true)
@@ -149,6 +153,9 @@ class BackupCompatibilityTest {
                     configId = 1L,
                     selectedAddonNamesJson = "[\"夜场费\"]",
                     feeBreakdownJson = compatJson.encodeToString(segments),
+                    entrySource = EntrySource.AI_ASSISTANT,
+                    aiSourceText = "昨晚玩了1小时",
+                    playSegmentsJson = "[{\"configName\":\"标准方案\"}]",
                     isVoided = true,
                     isDeleted = true,
                     deletedAt = 1734864005000L,
@@ -160,7 +167,7 @@ class BackupCompatibilityTest {
 
         val encoded = compatJson.encodeToString(payload)
         assertTrue(encoded.contains("\"schemaVersion\":2"))
-        assertTrue(encoded.contains("\"formatRevision\":5"))
+        assertTrue(encoded.contains("\"formatRevision\":6"))
         // Exported backup holds single-ledger metadata (username/displayName) and never account secrets
         assertTrue(!encoded.contains("passwordHash"))
         assertTrue(!encoded.contains("\"salt\""))
@@ -168,7 +175,7 @@ class BackupCompatibilityTest {
 
         val decoded = compatJson.decodeFromString<AccountBackupPayload>(encoded)
         assertEquals(2, decoded.schemaVersion)
-        assertEquals(5, decoded.formatRevision)
+        assertEquals(6, decoded.formatRevision)
         assertEquals(listOf(30, 60, 120, 240), decoded.quickDurations)
         assertEquals(2, decoded.billingConfigs.single().addons.size)
         assertEquals("夜场费", decoded.billingConfigs.single().addons[0].name)
@@ -177,6 +184,9 @@ class BackupCompatibilityTest {
         assertEquals(1734864005000L, decoded.transactions.single().deletedAt)
         assertEquals(1L, decoded.transactions.single().configId)
         assertEquals("[\"夜场费\"]", decoded.transactions.single().selectedAddonNamesJson)
+        assertEquals(EntrySource.AI_ASSISTANT, decoded.transactions.single().entrySource)
+        assertEquals("昨晚玩了1小时", decoded.transactions.single().aiSourceText)
+        assertEquals("[{\"configName\":\"标准方案\"}]", decoded.transactions.single().playSegmentsJson)
 
         val decodedSegments = compatJson.decodeFromString<List<BillingSegment>>(decoded.transactions.single().feeBreakdownJson)
         assertEquals(2, decodedSegments.size)

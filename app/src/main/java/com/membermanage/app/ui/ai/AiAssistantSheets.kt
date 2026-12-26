@@ -68,13 +68,13 @@ import com.membermanage.app.ui.components.DurationWheelPickerDialog
 import com.membermanage.app.ui.components.LedgerCard
 import com.membermanage.app.ui.components.SegmentedPillBar
 import com.membermanage.app.ui.components.StatusPill
+import com.membermanage.app.ui.theme.ArrearsRed
 import com.membermanage.app.ui.theme.ExpenseOrange
 import com.membermanage.app.ui.theme.IncomeGreen
 import com.membermanage.app.ui.theme.PrimaryBlue
 import com.membermanage.app.ui.theme.PrimaryIndigo
 import com.membermanage.app.ui.theme.SecondaryTeal
 import com.membermanage.app.util.Formatters
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
@@ -84,6 +84,7 @@ import java.util.UUID
 @Composable
 fun AiProviderConfigSheet(
     config: AiProviderConfig,
+    onTestConnection: suspend (AiProviderConfig) -> Result<String>,
     onSave: (AiProviderConfig) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -96,7 +97,7 @@ fun AiProviderConfigSheet(
     var apiKey by remember(config) { mutableStateOf(config.apiKey) }
     var showKey by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
-    var testResult by remember { mutableStateOf<String?>(null) }
+    var testResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -244,14 +245,15 @@ fun AiProviderConfigSheet(
             }
 
             if (testResult != null) {
+                val (ok, msg) = testResult!!
                 Surface(
-                    color = IncomeGreen.copy(alpha = 0.12f),
+                    color = if (ok) IncomeGreen.copy(alpha = 0.12f) else ArrearsRed.copy(alpha = 0.12f),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(
-                        text = testResult.orEmpty(),
+                        text = msg,
                         style = MaterialTheme.typography.bodySmall,
-                        color = IncomeGreen,
+                        color = if (ok) IncomeGreen else ArrearsRed,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -267,22 +269,26 @@ fun AiProviderConfigSheet(
                     onClick = {
                         if (testing) return@OutlinedButton
                         testing = true
+                        testResult = null
                         scope.launch {
-                            delay(450)
+                            val candidate = config.copy(
+                                preset = preset,
+                                baseUrl = baseUrl.trim(),
+                                model = model.trim(),
+                                apiKey = apiKey.trim()
+                            )
+                            val res = onTestConnection(candidate)
                             testing = false
-                            testResult = if (apiKey.isBlank()) {
-                                "请先输入 API Key"
-                            } else {
-                                "连接配置有效：${preset.displayName} / $model"
-                            }
+                            testResult = res.fold(
+                                onSuccess = { true to it },
+                                onFailure = { false to (it.message ?: "连接失败") }
+                            )
                         }
                     },
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(
-                    text = "测试连接",
-                )
+                    Text(if (testing) "测试中..." else "测试连接")
                 }
 
                 Button(

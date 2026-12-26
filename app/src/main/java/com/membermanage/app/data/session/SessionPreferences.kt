@@ -11,6 +11,8 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.membermanage.app.domain.update.MirrorUrlHelper
 import com.membermanage.app.domain.update.UpdatePreferencesState
+import com.membermanage.app.ui.ai.AiProviderConfig
+import com.membermanage.app.ui.ai.AiProviderPreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -28,6 +30,10 @@ class SessionPreferences(private val context: Context) {
     private val keyIgnoredUpdateVersion = stringPreferencesKey("update_ignored_version")
     private val keyLastSilentCheckAt = longPreferencesKey("update_last_silent_check_at")
     private val keyLastAutoBackupDate = stringPreferencesKey("last_auto_backup_date")
+    private val keyAiPreset = stringPreferencesKey("ai_provider_preset")
+    private val keyAiBaseUrl = stringPreferencesKey("ai_provider_base_url")
+    private val keyAiModel = stringPreferencesKey("ai_provider_model")
+    private val keyAiApiKey = stringPreferencesKey("ai_provider_api_key")
 
     val currentAccountId: Flow<Long?> = context.dataStore.data.map { prefs ->
         val id = prefs[keyAccountId]
@@ -63,6 +69,30 @@ class SessionPreferences(private val context: Context) {
 
     val lastAutoBackupDate: Flow<String> = context.dataStore.data.map { prefs ->
         prefs[keyLastAutoBackupDate] ?: ""
+    }
+
+    val aiProviderConfig: Flow<AiProviderConfig> = context.dataStore.data.map { prefs ->
+        val presetName = prefs[keyAiPreset] ?: AiProviderPreset.DEEPSEEK.name
+        val preset = AiProviderPreset.entries.firstOrNull { it.name == presetName }
+            ?: AiProviderPreset.DEEPSEEK
+        val baseUrl = prefs[keyAiBaseUrl]?.takeIf { it.isNotBlank() } ?: preset.defaultBaseUrl
+        val model = prefs[keyAiModel]?.takeIf { it.isNotBlank() } ?: preset.defaultModel
+        val apiKey = prefs[keyAiApiKey] ?: ""
+        AiProviderConfig(
+            preset = preset,
+            baseUrl = baseUrl,
+            model = model,
+            apiKey = apiKey
+        )
+    }
+
+    suspend fun saveAiProviderConfig(config: AiProviderConfig) {
+        context.dataStore.edit { prefs ->
+            prefs[keyAiPreset] = config.preset.name
+            prefs[keyAiBaseUrl] = config.baseUrl.trim()
+            prefs[keyAiModel] = config.model.trim()
+            prefs[keyAiApiKey] = config.apiKey.trim()
+        }
     }
 
     suspend fun setLastAutoBackupDate(dateKey: String) {

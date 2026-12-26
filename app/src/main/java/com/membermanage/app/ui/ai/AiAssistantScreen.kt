@@ -35,9 +35,11 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.WarningAmber
@@ -46,6 +48,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -62,7 +65,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,10 +89,7 @@ import com.membermanage.app.ui.theme.PrimaryBlue
 import com.membermanage.app.ui.theme.PrimaryIndigo
 import com.membermanage.app.ui.theme.SecondaryTeal
 import com.membermanage.app.util.Formatters
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import java.time.format.DateTimeFormatter
-import java.util.UUID
 
 private data class AiQuickPromptSample(
     val tag: String,
@@ -103,18 +102,22 @@ fun AiAssistantScreen(
     accountDisplayName: String,
     members: List<MemberEntity>,
     billingConfigs: List<BillingConfigWithRules>,
-    transactions: List<TransactionWithMember>,
     consumeCounts: Map<Long, Int>,
-    onBack: () -> Unit,
-    onNotify: (String) -> Unit
+    messages: List<AiChatMessage>,
+    providerConfig: AiProviderConfig,
+    isThinking: Boolean,
+    onSendMessage: (String) -> Unit,
+    onUpdateDraft: (messageId: String, updated: AiBillDraft) -> Unit,
+    onConfirmDraft: (messageId: String, draft: AiBillDraft) -> Unit,
+    onConfirmAllDrafts: (messageId: String) -> Unit,
+    onClearHistory: () -> Unit,
+    onSaveProviderConfig: (AiProviderConfig) -> Unit,
+    onTestProviderConnection: suspend (AiProviderConfig) -> Result<String>,
+    onBack: () -> Unit
 ) {
-    val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    var providerConfig by remember { mutableStateOf(AiProviderConfig()) }
-    var messages by remember { mutableStateOf<List<AiChatMessage>>(emptyList()) }
     var inputText by remember { mutableStateOf("") }
-    var isThinking by remember { mutableStateOf(false) }
 
     var showConfigSheet by remember { mutableStateOf(false) }
     var editingSegmentTarget by remember { mutableStateOf<Pair<String, AiBillDraft>?>(null) }
@@ -153,64 +156,11 @@ fun AiAssistantScreen(
         }
     }
 
-    fun sendMessage(rawText: String) {
+    fun submitInput(rawText: String) {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty() || isThinking) return
-        val userMsg = AiChatMessage(
-            id = UUID.randomUUID().toString(),
-            role = AiMessageRole.USER,
-            text = trimmed
-        )
-        messages = messages + userMsg
         inputText = ""
-        isThinking = true
-        scope.launch {
-            delay(380)
-            val reply = AiMockEngine.processInput(
-                userText = trimmed,
-                members = members,
-                billingConfigs = billingConfigs,
-                transactions = transactions
-            )
-            messages = messages + reply
-            isThinking = false
-        }
-    }
-
-    fun updateDraft(messageId: String, updatedDraft: AiBillDraft) {
-        messages = messages.map { msg ->
-            if (msg.id != messageId) msg
-            else msg.copy(
-                drafts = msg.drafts.map { d -> if (d.id == updatedDraft.id) updatedDraft else d }
-            )
-        }
-    }
-
-    fun confirmDraft(messageId: String, draft: AiBillDraft) {
-        val confirmed = draft.copy(
-            status = AiDraftStatus.CONFIRMED,
-            confirmedAtMillis = System.currentTimeMillis()
-        )
-        updateDraft(messageId, confirmed)
-        onNotify("已入账：${draft.displayCustomerName} ${Formatters.formatCents(draft.finalAmountCents)}")
-    }
-
-    fun confirmAllInMessage(messageId: String) {
-        val target = messages.firstOrNull { it.id == messageId } ?: return
-        val pendingCount = target.drafts.count { it.status == AiDraftStatus.PENDING_VERIFY }
-        if (pendingCount == 0) return
-        val now = System.currentTimeMillis()
-        messages = messages.map { msg ->
-            if (msg.id != messageId) msg
-            else msg.copy(
-                drafts = msg.drafts.map { d ->
-                    if (d.status == AiDraftStatus.PENDING_VERIFY) {
-                        d.copy(status = AiDraftStatus.CONFIRMED, confirmedAtMillis = now)
-                    } else d
-                }
-            )
-        }
-        onNotify("已确认入账 $pendingCount 笔记录")
+        onSendMessage(trimmed)
     }
 
     Scaffold(
@@ -224,9 +174,21 @@ fun AiAssistantScreen(
                         ) {
                             Text("AI 记账助手", fontWeight = FontWeight.Bold)
                             StatusPill(
-                                text = providerConfig.preset.displayName,
-                                containerColor = PrimaryIndigo.copy(alpha = 0.14f),
-                                contentColor = PrimaryIndigo
+                                text = if (providerConfig.apiKey.isNotBlank()) {
+                                    providerConfig.preset.displayName
+                                } else {
+                                    "离线规则"
+                                },
+                                containerColor = if (providerConfig.apiKey.isNotBlank()) {
+                                    PrimaryIndigo.copy(alpha = 0.14f)
+                                } else {
+                                    SecondaryTeal.copy(alpha = 0.14f)
+                                },
+                                contentColor = if (providerConfig.apiKey.isNotBlank()) {
+                                    PrimaryIndigo
+                                } else {
+                                    SecondaryTeal
+                                }
                             )
                         }
                         if (accountDisplayName.isNotBlank()) {
@@ -245,12 +207,7 @@ fun AiAssistantScreen(
                 },
                 actions = {
                     if (messages.isNotEmpty()) {
-                        IconButton(
-                            onClick = {
-                                messages = emptyList()
-                                onNotify("已开启新对话")
-                            }
-                        ) {
+                        IconButton(onClick = onClearHistory) {
                             Icon(Icons.Default.AddComment, contentDescription = "新对话")
                         }
                     }
@@ -284,7 +241,7 @@ fun AiAssistantScreen(
                         modifier = Modifier.weight(1f)
                     )
                     FilledIconButton(
-                        onClick = { sendMessage(inputText) },
+                        onClick = { submitInput(inputText) },
                         enabled = inputText.isNotBlank() && !isThinking,
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = PrimaryBlue,
@@ -306,7 +263,7 @@ fun AiAssistantScreen(
             if (messages.isEmpty()) {
                 AiEmptyWelcomeState(
                     samples = quickSamples,
-                    onPickSample = { sample -> sendMessage(sample.prompt) },
+                    onPickSample = { sample -> submitInput(sample.prompt) },
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
@@ -322,21 +279,21 @@ fun AiAssistantScreen(
                         } else {
                             AiAssistantBubbleGroup(
                                 message = msg,
-                                onConfirmDraft = { draft -> confirmDraft(msg.id, draft) },
+                                onConfirmDraft = { draft -> onConfirmDraft(msg.id, draft) },
                                 onDismissDraft = { draft ->
-                                    updateDraft(msg.id, draft.copy(status = AiDraftStatus.DISMISSED))
+                                    onUpdateDraft(msg.id, draft.copy(status = AiDraftStatus.DISMISSED))
                                 },
-                                onConfirmAll = { confirmAllInMessage(msg.id) },
+                                onConfirmAll = { onConfirmAllDrafts(msg.id) },
                                 onEditSegments = { draft -> editingSegmentTarget = msg.id to draft },
                                 onPickMember = { draft -> pickingMemberTarget = msg.id to draft },
                                 onToggleWalkIn = { draft ->
-                                    updateDraft(
+                                    onUpdateDraft(
                                         msg.id,
                                         draft.copy(createWalkInIfUnmatched = !draft.createWalkInIfUnmatched)
                                     )
                                 },
                                 onTogglePaymentMode = { draft, mode ->
-                                    updateDraft(msg.id, draft.copy(paymentMode = mode))
+                                    onUpdateDraft(msg.id, draft.copy(paymentMode = mode))
                                 },
                                 onEditAmount = { draft -> editingAmountTarget = msg.id to draft },
                                 onPreviewTrace = { draft -> previewTraceDraft = draft }
@@ -371,10 +328,8 @@ fun AiAssistantScreen(
     if (showConfigSheet) {
         AiProviderConfigSheet(
             config = providerConfig,
-            onSave = { updated ->
-                providerConfig = updated
-                onNotify("已保存 ${updated.preset.displayName} 配置")
-            },
+            onTestConnection = onTestProviderConnection,
+            onSave = onSaveProviderConfig,
             onDismiss = { showConfigSheet = false }
         )
     }
@@ -383,7 +338,7 @@ fun AiAssistantScreen(
         AiSegmentEditorSheet(
             draft = targetDraft,
             billingConfigs = billingConfigs,
-            onApply = { updated -> updateDraft(msgId, updated) },
+            onApply = { updated -> onUpdateDraft(msgId, updated) },
             onDismiss = { editingSegmentTarget = null }
         )
     }
@@ -395,7 +350,7 @@ fun AiAssistantScreen(
             selectedMemberId = targetDraft.matchedMemberId,
             consumeCounts = consumeCounts,
             onSelect = { chosen ->
-                updateDraft(
+                onUpdateDraft(
                     msgId,
                     targetDraft.copy(
                         matchedMemberId = chosen.id,
@@ -415,7 +370,7 @@ fun AiAssistantScreen(
             initialAmountCents = targetDraft.finalAmountCents,
             onDismiss = { editingAmountTarget = null },
             onConfirm = { cents ->
-                updateDraft(msgId, targetDraft.copy(finalAmountCents = cents))
+                onUpdateDraft(msgId, targetDraft.copy(finalAmountCents = cents))
             }
         )
     }
@@ -768,83 +723,127 @@ private fun AiBillDraftCard(
                 )
             }
 
-            // Customer Match Row
+            // Customer Match Row — clear interactive affordance for switching or creating walk-in
             Surface(
                 onClick = { if (isPending) onPickMember() },
                 shape = RoundedCornerShape(12.dp),
                 color = if (draft.isMatchedMember) {
                     MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
                 } else {
-                    ExpenseOrange.copy(alpha = 0.1f)
-                }
+                    ExpenseOrange.copy(alpha = 0.08f)
+                },
+                border = if (isPending) {
+                    BorderStroke(
+                        1.dp,
+                        if (draft.isMatchedMember) PrimaryBlue.copy(alpha = 0.28f) else ExpenseOrange.copy(alpha = 0.45f)
+                    )
+                } else null
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = if (draft.isMatchedMember) Icons.Default.Person else Icons.Default.WarningAmber,
-                            contentDescription = null,
-                            tint = if (draft.isMatchedMember) PrimaryBlue else ExpenseOrange,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Column {
-                            Text(
-                                text = draft.displayCustomerName,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = if (draft.isMatchedMember) Icons.Default.Person else Icons.Default.WarningAmber,
+                                contentDescription = null,
+                                tint = if (draft.isMatchedMember) PrimaryBlue else ExpenseOrange,
+                                modifier = Modifier.size(18.dp)
                             )
-                            Text(
-                                text = if (draft.isMatchedMember) {
-                                    "已匹配成员 · 余额 ${Formatters.formatCents(draft.memberBalanceCents)}"
-                                } else if (draft.createWalkInIfUnmatched) {
-                                    "未匹配到会员 · 确认时将自动新建临时客"
-                                } else {
-                                    "未匹配到会员 · 点击此处选择已有客户"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (draft.isMatchedMember) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    ExpenseOrange
+                            Column {
+                                Text(
+                                    text = draft.displayCustomerName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (draft.isMatchedMember) {
+                                        "已匹配成员 · 余额 ${Formatters.formatCents(draft.memberBalanceCents)}"
+                                    } else if (draft.createWalkInIfUnmatched) {
+                                        "未匹配到会员 · 将自动建为临时客"
+                                    } else {
+                                        "未匹配到会员 · 请点击右侧选择成员"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (draft.isMatchedMember) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        ExpenseOrange
+                                    }
+                                )
+                            }
+                        }
+
+                        if (isPending) {
+                            Surface(
+                                onClick = onPickMember,
+                                shape = RoundedCornerShape(999.dp),
+                                color = PrimaryBlue.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, PrimaryBlue.copy(alpha = 0.35f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.SwapHoriz,
+                                        contentDescription = null,
+                                        tint = PrimaryBlue,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = if (draft.isMatchedMember) "换人" else "选人",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = PrimaryBlue,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = null,
+                                        tint = PrimaryBlue,
+                                        modifier = Modifier.size(14.dp)
+                                    )
                                 }
-                            )
+                            }
                         }
                     }
 
-                    if (isPending) {
-                        if (!draft.isMatchedMember) {
-                            TextButton(
+                    if (isPending && !draft.isMatchedMember) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChip(
+                                selected = draft.createWalkInIfUnmatched,
                                 onClick = onToggleWalkIn,
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.PersonAdd,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(3.dp))
-                                Text(
-                                    text = if (draft.createWalkInIfUnmatched) "建临时客" else "选会员",
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                        } else {
-                            Text(
-                                text = "更换",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = PrimaryBlue,
-                                fontWeight = FontWeight.SemiBold
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.PersonAdd,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = "确认时自动建为临时客",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
                             )
                         }
                     }

@@ -8,15 +8,31 @@ import com.membermanage.app.data.backup.AccountBackupPayload
 import com.membermanage.app.data.backup.AutoBackupEntry
 import com.membermanage.app.data.backup.BackupPreviewInfo
 import com.membermanage.app.data.local.entity.AccountEntity
+import com.membermanage.app.data.local.entity.EntrySource
+import com.membermanage.app.domain.billing.BillingCalculator
+import com.membermanage.app.domain.billing.PlaySegmentInput
+import com.membermanage.app.domain.billing.PlaySegmentRecord
 import com.membermanage.app.domain.billing.QuickDurationPresets
 import com.membermanage.app.domain.update.AppUpdateInfo
 import com.membermanage.app.domain.update.UpdateDownloadState
 import com.membermanage.app.domain.update.UpdatePreferencesState
+import com.membermanage.app.ui.ai.AiBillDraft
+import com.membermanage.app.ui.ai.AiChatMessage
+import com.membermanage.app.ui.ai.AiDraftKind
+import com.membermanage.app.ui.ai.AiDraftStatus
+import com.membermanage.app.ui.ai.AiMessageRole
+import com.membermanage.app.ui.ai.AiMockEngine
+import com.membermanage.app.ui.ai.AiProviderConfig
+import com.membermanage.app.util.Formatters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.File
+import java.time.ZoneId
+import java.util.UUID
 import com.membermanage.app.data.local.entity.BillingConfigWithRules
 import com.membermanage.app.data.local.entity.CustomerSourceEntity
 import com.membermanage.app.data.local.entity.CustomerType
@@ -258,6 +274,20 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
 
     val lastAutoBackupDate: StateFlow<String> = container.sessionPreferences.lastAutoBackupDate
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+    val aiProviderConfig: StateFlow<AiProviderConfig> = container.sessionPreferences.aiProviderConfig
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AiProviderConfig())
+
+    val aiMessages: StateFlow<List<AiChatMessage>> = currentAccountId
+        .flatMapLatest { id ->
+            if (id == null) flowOf(emptyList()) else container.aiAssistantRepository.observeMessages(id)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _isAiThinking = MutableStateFlow(false)
+    val isAiThinking: StateFlow<Boolean> = _isAiThinking
+
+    private val aiSegmentJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private val _autoBackups = MutableStateFlow<List<AutoBackupEntry>>(emptyList())
     val autoBackups: StateFlow<List<AutoBackupEntry>> = _autoBackups
@@ -501,6 +531,7 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         note: String,
         configId: Long? = null,
         selectedAddonNames: List<String> = emptyList(),
+        playSegmentsJson: String = "",
         onSuccess: () -> Unit = {}
     ) {
         val accountId = requireAccountId() ?: return
@@ -519,7 +550,8 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
                     paymentMode = paymentMode,
                     note = note,
                     configId = configId,
-                    selectedAddonNames = selectedAddonNames
+                    selectedAddonNames = selectedAddonNames,
+                    playSegmentsJson = playSegmentsJson
                 )
                     .onSuccess {
                         _toastEvents.emit("游玩计费已记账")
@@ -547,6 +579,7 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         txNote: String,
         configId: Long? = null,
         selectedAddonNames: List<String> = emptyList(),
+        playSegmentsJson: String = "",
         onSuccess: () -> Unit = {}
     ) {
         val accountId = requireAccountId() ?: return
@@ -569,7 +602,8 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
                     paymentMode = paymentMode,
                     txNote = txNote,
                     configId = configId,
-                    selectedAddonNames = selectedAddonNames
+                    selectedAddonNames = selectedAddonNames,
+                    playSegmentsJson = playSegmentsJson
                 )
                     .onSuccess {
                         _toastEvents.emit("临时客游玩已记账")
@@ -593,6 +627,7 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
         finalAmountCents: Long,
         paymentMode: String,
         note: String,
+        playSegmentsJson: String = "",
         onSuccess: () -> Unit = {}
     ) {
         val accountId = requireAccountId() ?: return
@@ -611,7 +646,8 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
                     billingResult = billingResult,
                     finalAmountCents = finalAmountCents,
                     paymentMode = paymentMode,
-                    note = note
+                    note = note,
+                    playSegmentsJson = playSegmentsJson
                 )
                     .onSuccess {
                         _toastEvents.emit("账单已修改并同步更新余额")
@@ -897,6 +933,287 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
 
     fun notifyUser(message: String) {
         _toastEvents.tryEmit(message)
+    }
+
+    fun saveAiProviderConfig(config: AiProviderConfig) {
+        viewModelScope.launch {
+            container.sessionPreferences.saveAiProviderConfig(config)
+            _toastEvents.emit("已保存 ${config.preset.displayName} 配置")
+        }
+    }
+
+    suspend fun testAiProviderConnection(config: AiProviderConfig): Result<String> {
+        return container.aiLlmClient.testConnection(config)
+    }
+
+    fun clearAiChatHistory() {
+        val accountId = requireAccountId() ?: return
+        viewModelScope.launch {
+            container.aiAssistantRepository.clearHistory(accountId)
+            _toastEvents.emit("已开启新对话")
+        }
+    }
+
+    fun sendAiMessage(rawText: String) {
+        val accountId = requireAccountId() ?: return
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty() || _isAiThinking.value) return
+
+        viewModelScope.launch {
+            val userMsg = AiChatMessage(
+                id = UUID.randomUUID().toString(),
+                role = AiMessageRole.USER,
+                text = trimmed
+            )
+            val historySnapshot = aiMessages.value
+            container.aiAssistantRepository.appendMessage(accountId, userMsg)
+
+            _isAiThinking.value = true
+            try {
+                val cfg = aiProviderConfig.value
+                val currentMembers = members.value
+                val currentConfigs = billingConfigs.value
+                val currentTxs = transactions.value
+
+                val replyMsg = if (cfg.apiKey.isNotBlank()) {
+                    container.aiLlmClient.processWithLlm(
+                        config = cfg,
+                        userText = trimmed,
+                        history = historySnapshot,
+                        members = currentMembers,
+                        billingConfigs = currentConfigs,
+                        transactions = currentTxs
+                    ).getOrElse { err ->
+                        val fallback = AiMockEngine.processInput(
+                            userText = trimmed,
+                            members = currentMembers,
+                            billingConfigs = currentConfigs,
+                            transactions = currentTxs
+                        )
+                        fallback.copy(
+                            text = "云端接口调用失败（${err.message ?: "网络异常"}），已使用本地规则解析：\n${fallback.text}"
+                        )
+                    }
+                } else {
+                    AiMockEngine.processInput(
+                        userText = trimmed,
+                        members = currentMembers,
+                        billingConfigs = currentConfigs,
+                        transactions = currentTxs
+                    )
+                }
+                container.aiAssistantRepository.appendMessage(accountId, replyMsg)
+            } finally {
+                _isAiThinking.value = false
+            }
+        }
+    }
+
+    fun updateAiDraft(messageId: String, updatedDraft: AiBillDraft) {
+        val accountId = requireAccountId() ?: return
+        val msg = aiMessages.value.firstOrNull { it.id == messageId } ?: return
+        val updatedDrafts = msg.drafts.map { d -> if (d.id == updatedDraft.id) updatedDraft else d }
+        viewModelScope.launch {
+            container.aiAssistantRepository.updateMessageDrafts(accountId, messageId, updatedDrafts)
+        }
+    }
+
+    fun confirmAiDraft(messageId: String, draft: AiBillDraft) {
+        val accountId = requireAccountId() ?: return
+        if (draft.status != AiDraftStatus.PENDING_VERIFY) return
+        if (!draft.isMatchedMember && !draft.createWalkInIfUnmatched) {
+            notifyUser("请先点击「选已有成员」匹配客户，或开启「自动建临时客」")
+            return
+        }
+        viewModelScope.launch {
+            val result = persistSingleAiDraft(accountId, draft)
+            result.onSuccess { txId ->
+                val updatedDraft = draft.copy(
+                    status = AiDraftStatus.CONFIRMED,
+                    confirmedTxId = txId,
+                    confirmedAtMillis = System.currentTimeMillis()
+                )
+                val msg = aiMessages.value.firstOrNull { it.id == messageId } ?: return@onSuccess
+                val updatedDrafts = msg.drafts.map { d -> if (d.id == updatedDraft.id) updatedDraft else d }
+                container.aiAssistantRepository.updateMessageDrafts(accountId, messageId, updatedDrafts)
+                _toastEvents.emit("已入账：${draft.displayCustomerName} ${Formatters.formatCents(draft.finalAmountCents)}")
+            }.onFailure { err ->
+                _toastEvents.emit("入账失败：${err.message ?: "请检查明细"}")
+            }
+        }
+    }
+
+    fun confirmAllAiDrafts(messageId: String) {
+        val accountId = requireAccountId() ?: return
+        val msg = aiMessages.value.firstOrNull { it.id == messageId } ?: return
+        val pending = msg.drafts.filter { it.status == AiDraftStatus.PENDING_VERIFY }
+        if (pending.isEmpty()) return
+
+        viewModelScope.launch {
+            var successCount = 0
+            var failMessage: String? = null
+            val updatedList = msg.drafts.toMutableList()
+            for (idx in updatedList.indices) {
+                val d = updatedList[idx]
+                if (d.status != AiDraftStatus.PENDING_VERIFY) continue
+                if (!d.isMatchedMember && !d.createWalkInIfUnmatched) {
+                    failMessage = "「${d.displayCustomerName}」未匹配客户，已跳过"
+                    continue
+                }
+                persistSingleAiDraft(accountId, d)
+                    .onSuccess { txId ->
+                        updatedList[idx] = d.copy(
+                            status = AiDraftStatus.CONFIRMED,
+                            confirmedTxId = txId,
+                            confirmedAtMillis = System.currentTimeMillis()
+                        )
+                        successCount++
+                    }
+                    .onFailure { err ->
+                        failMessage = err.message
+                    }
+            }
+            container.aiAssistantRepository.updateMessageDrafts(accountId, messageId, updatedList)
+            if (successCount > 0) {
+                _toastEvents.emit("已确认入账 $successCount 笔记录")
+            } else if (failMessage != null) {
+                _toastEvents.emit("入账失败：$failMessage")
+            }
+        }
+    }
+
+    private suspend fun persistSingleAiDraft(accountId: Long, draft: AiBillDraft): Result<Long> {
+        val txRepo = container.transactionRepository
+        val zone = ZoneId.systemDefault()
+        return when (draft.kind) {
+            AiDraftKind.RECHARGE -> {
+                val mId = draft.matchedMemberId
+                if (mId != null && draft.isMatchedMember) {
+                    txRepo.recharge(
+                        accountId = accountId,
+                        memberId = mId,
+                        amountCents = draft.finalAmountCents,
+                        giftCents = draft.giftCents,
+                        note = draft.note,
+                        entrySource = EntrySource.AI_ASSISTANT,
+                        aiSourceText = draft.sourceSnippet
+                    )
+                } else {
+                    txRepo.createWalkInAndRecharge(
+                        accountId = accountId,
+                        name = draft.displayCustomerName.ifBlank { "临时散客" },
+                        amountCents = draft.finalAmountCents,
+                        giftCents = draft.giftCents,
+                        note = draft.note,
+                        entrySource = EntrySource.AI_ASSISTANT,
+                        aiSourceText = draft.sourceSnippet
+                    )
+                }
+            }
+
+            AiDraftKind.MANUAL_CONSUME -> {
+                val mId = draft.matchedMemberId
+                if (mId != null && draft.isMatchedMember) {
+                    txRepo.recordManualConsume(
+                        accountId = accountId,
+                        memberId = mId,
+                        amountCents = draft.finalAmountCents,
+                        paymentMode = draft.paymentMode,
+                        note = draft.note,
+                        entrySource = EntrySource.AI_ASSISTANT,
+                        aiSourceText = draft.sourceSnippet
+                    )
+                } else {
+                    txRepo.createWalkInAndManualConsume(
+                        accountId = accountId,
+                        name = draft.displayCustomerName.ifBlank { "临时散客" },
+                        amountCents = draft.finalAmountCents,
+                        paymentMode = draft.paymentMode,
+                        note = draft.note,
+                        entrySource = EntrySource.AI_ASSISTANT,
+                        aiSourceText = draft.sourceSnippet
+                    )
+                }
+            }
+
+            AiDraftKind.PLAY_CONSUME -> {
+                val configs = billingConfigs.value
+                val defaultCfg = configs.firstOrNull { it.config.isDefault } ?: configs.firstOrNull()
+                    ?: return Result.failure(IllegalStateException("当前账本暂无计费方案，请先配置计费方案"))
+                val segmentInputs = draft.segments.map { seg ->
+                    val cfg = configs.firstOrNull { it.config.id == seg.configId }
+                        ?: configs.firstOrNull { it.config.name == seg.configName }
+                        ?: defaultCfg
+                    PlaySegmentInput(
+                        start = seg.startTime,
+                        end = seg.endTime,
+                        config = cfg.config,
+                        rules = cfg.rules
+                    )
+                }
+                if (segmentInputs.isEmpty()) {
+                    return Result.failure(IllegalStateException("缺少有效游玩时间段"))
+                }
+                val allAddons = configs.flatMap { it.addons }.distinctBy { it.name }
+                val selectedAddons = allAddons.filter { it.name in draft.selectedAddonNames }
+                val calcResult = BillingCalculator.calculateMultiSegment(segmentInputs, selectedAddons)
+
+                val records = draft.segments.mapIndexed { idx, seg ->
+                    val input = segmentInputs[idx]
+                    PlaySegmentRecord(
+                        configId = input.config.id,
+                        configName = input.config.name,
+                        startMillis = input.start.atZone(zone).toInstant().toEpochMilli(),
+                        endMillis = input.end.atZone(zone).toInstant().toEpochMilli(),
+                        actualMinutes = seg.actualMinutes,
+                        billedMinutes = seg.billedMinutes,
+                        baseAmountCents = seg.baseAmountCents
+                    )
+                }
+                val segmentsJson = if (records.size > 1) aiSegmentJson.encodeToString(records) else ""
+                val startMillis = segmentInputs.first().start.atZone(zone).toInstant().toEpochMilli()
+                val endMillis = segmentInputs.last().end.atZone(zone).toInstant().toEpochMilli()
+                val primaryConfigId = segmentInputs.first().config.id
+                val combinedName = draft.combinedConfigTitle
+
+                val mId = draft.matchedMemberId
+                if (mId != null && draft.isMatchedMember) {
+                    txRepo.recordPlayConsume(
+                        accountId = accountId,
+                        memberId = mId,
+                        configName = combinedName,
+                        startTimeMillis = startMillis,
+                        endTimeMillis = endMillis,
+                        billingResult = calcResult,
+                        finalAmountCents = draft.finalAmountCents,
+                        paymentMode = draft.paymentMode,
+                        note = draft.note,
+                        configId = primaryConfigId,
+                        selectedAddonNames = draft.selectedAddonNames,
+                        entrySource = EntrySource.AI_ASSISTANT,
+                        aiSourceText = draft.sourceSnippet,
+                        playSegmentsJson = segmentsJson
+                    )
+                } else {
+                    txRepo.createWalkInAndRecordPlayConsume(
+                        accountId = accountId,
+                        name = draft.displayCustomerName.ifBlank { "临时散客" },
+                        configName = combinedName,
+                        startTimeMillis = startMillis,
+                        endTimeMillis = endMillis,
+                        billingResult = calcResult,
+                        finalAmountCents = draft.finalAmountCents,
+                        paymentMode = draft.paymentMode,
+                        txNote = draft.note,
+                        configId = primaryConfigId,
+                        selectedAddonNames = draft.selectedAddonNames,
+                        entrySource = EntrySource.AI_ASSISTANT,
+                        aiSourceText = draft.sourceSnippet,
+                        playSegmentsJson = segmentsJson
+                    )
+                }
+            }
+        }
     }
 
     fun maybeRunSilentUpdateCheck() {

@@ -261,6 +261,9 @@ fun MemberManageRoot(
     val quickDurations by workspaceViewModel.quickDurations.collectAsStateWithLifecycle()
     val autoBackups by workspaceViewModel.autoBackups.collectAsStateWithLifecycle()
     val lastAutoBackupDate by workspaceViewModel.lastAutoBackupDate.collectAsStateWithLifecycle()
+    val aiProviderConfig by workspaceViewModel.aiProviderConfig.collectAsStateWithLifecycle()
+    val aiMessages by workspaceViewModel.aiMessages.collectAsStateWithLifecycle()
+    val isAiThinking by workspaceViewModel.isAiThinking.collectAsStateWithLifecycle()
     val consumeCounts = remember(transactions) { SummaryCalculator.consumeCountsByMember(transactions) }
     val allGameNames = remember(members) {
         members.map { it.favoriteGame.trim() }.filter { it.isNotBlank() }.distinct()
@@ -614,7 +617,7 @@ fun MemberManageRoot(
                         isTutorialMode = isTutorial,
                         onSkipTutorial = { workspaceViewModel.completeOrSkipTutorial(skipped = true) },
                         onBack = { navController.popBackStack() },
-                        onConfirmExisting = { memberId, cfgId, cfgName, addonNames, startMs, endMs, res, finalCents, payMode, note ->
+                        onConfirmExisting = { memberId, cfgId, cfgName, addonNames, startMs, endMs, res, finalCents, payMode, note, segmentsJson ->
                             workspaceViewModel.recordPlayConsume(
                                 memberId = memberId,
                                 configName = cfgName,
@@ -625,7 +628,8 @@ fun MemberManageRoot(
                                 paymentMode = payMode,
                                 note = note,
                                 configId = cfgId,
-                                selectedAddonNames = addonNames
+                                selectedAddonNames = addonNames,
+                                playSegmentsJson = segmentsJson
                             ) {
                                 if (tutorialStep == 2) {
                                     workspaceViewModel.advanceTutorialTo(3)
@@ -633,7 +637,7 @@ fun MemberManageRoot(
                                 navController.popBackStack()
                             }
                         },
-                        onConfirmWalkIn = { name, phone, source, favGame, memberNote, cfgId, cfgName, addonNames, startMs, endMs, res, finalCents, payMode, txNote ->
+                        onConfirmWalkIn = { name, phone, source, favGame, memberNote, cfgId, cfgName, addonNames, startMs, endMs, res, finalCents, payMode, txNote, segmentsJson ->
                             workspaceViewModel.createWalkInAndRecordPlayConsume(
                                 name = name,
                                 phone = phone,
@@ -648,7 +652,8 @@ fun MemberManageRoot(
                                 paymentMode = payMode,
                                 txNote = txNote,
                                 configId = cfgId,
-                                selectedAddonNames = addonNames
+                                selectedAddonNames = addonNames,
+                                playSegmentsJson = segmentsJson
                             ) {
                                 if (tutorialStep == 2) {
                                     workspaceViewModel.advanceTutorialTo(3)
@@ -656,7 +661,7 @@ fun MemberManageRoot(
                                 navController.popBackStack()
                             }
                         },
-                        onConfirmEdit = { txId, cfgId, cfgName, addonNames, startMs, endMs, res, finalCents, payMode, note ->
+                        onConfirmEdit = { txId, cfgId, cfgName, addonNames, startMs, endMs, res, finalCents, payMode, note, segmentsJson ->
                             workspaceViewModel.updatePlayConsume(
                                 txId = txId,
                                 configId = cfgId,
@@ -667,7 +672,8 @@ fun MemberManageRoot(
                                 billingResult = res,
                                 finalAmountCents = finalCents,
                                 paymentMode = payMode,
-                                note = note
+                                note = note,
+                                playSegmentsJson = segmentsJson
                             ) {
                                 navController.popBackStack()
                             }
@@ -878,10 +884,18 @@ fun MemberManageRoot(
                         accountDisplayName = account?.displayName.orEmpty(),
                         members = members,
                         billingConfigs = billingConfigs,
-                        transactions = transactions,
                         consumeCounts = consumeCounts,
-                        onBack = { navController.popBackStack() },
-                        onNotify = { msg -> workspaceViewModel.notifyUser(msg) }
+                        messages = aiMessages,
+                        providerConfig = aiProviderConfig,
+                        isThinking = isAiThinking,
+                        onSendMessage = { text -> workspaceViewModel.sendAiMessage(text) },
+                        onUpdateDraft = { msgId, updated -> workspaceViewModel.updateAiDraft(msgId, updated) },
+                        onConfirmDraft = { msgId, draft -> workspaceViewModel.confirmAiDraft(msgId, draft) },
+                        onConfirmAllDrafts = { msgId -> workspaceViewModel.confirmAllAiDrafts(msgId) },
+                        onClearHistory = { workspaceViewModel.clearAiChatHistory() },
+                        onSaveProviderConfig = { cfg -> workspaceViewModel.saveAiProviderConfig(cfg) },
+                        onTestProviderConnection = { cfg -> workspaceViewModel.testAiProviderConnection(cfg) },
+                        onBack = { navController.popBackStack() }
                     )
                 }
             }

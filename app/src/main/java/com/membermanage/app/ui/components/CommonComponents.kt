@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.membermanage.app.data.local.entity.EntrySource
 import com.membermanage.app.data.local.entity.PaymentMode
 import com.membermanage.app.data.local.entity.TransactionType
 import com.membermanage.app.data.local.entity.TransactionWithMember
@@ -65,6 +66,7 @@ import com.membermanage.app.domain.billing.PlayBillWindowState
 import com.membermanage.app.ui.theme.ArrearsRed
 import com.membermanage.app.ui.theme.ExpenseOrange
 import com.membermanage.app.ui.theme.IncomeGreen
+import com.membermanage.app.ui.theme.PrimaryIndigo
 import com.membermanage.app.ui.theme.SecondaryTeal
 import com.membermanage.app.util.Formatters
 import kotlinx.coroutines.delay
@@ -253,6 +255,14 @@ fun TransactionCard(
                             else -> amountColor
                         }
                     )
+                    if (tx.entrySource == EntrySource.AI_ASSISTANT && !tx.isDeleted) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        StatusPill(
+                            text = "AI记账",
+                            containerColor = PrimaryIndigo.copy(alpha = 0.14f),
+                            contentColor = PrimaryIndigo
+                        )
+                    }
                     if (canModifyOrExtend) {
                         Spacer(modifier = Modifier.width(6.dp))
                         StatusPill(
@@ -443,6 +453,14 @@ fun TransactionCard(
                             text = "备注：${tx.note}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (tx.entrySource == EntrySource.AI_ASSISTANT && tx.aiSourceText.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "AI 原始描述：${tx.aiSourceText}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = PrimaryIndigo
                         )
                     }
                     if (!isDeletedView && !tx.isVoided && onVoidClick != null) {

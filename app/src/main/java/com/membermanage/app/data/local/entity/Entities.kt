@@ -24,6 +24,11 @@ object PaymentMode {
     const val DIRECT_PAY = "DIRECT_PAY"
 }
 
+object EntrySource {
+    const val MANUAL = "MANUAL"
+    const val AI_ASSISTANT = "AI_ASSISTANT"
+}
+
 @Entity(
     tableName = "accounts",
     indices = [Index(value = ["username"], unique = true)]
@@ -175,7 +180,35 @@ data class TransactionEntity(
     @ColumnInfo(name = "deleted_at") val deletedAt: Long? = null,
     @ColumnInfo(name = "updated_at") val updatedAt: Long? = null,
     @ColumnInfo(name = "config_id") val configId: Long? = null,
-    @ColumnInfo(name = "selected_addon_names_json") val selectedAddonNamesJson: String = ""
+    @ColumnInfo(name = "selected_addon_names_json") val selectedAddonNamesJson: String = "",
+    @ColumnInfo(name = "entry_source") val entrySource: String = EntrySource.MANUAL,
+    @ColumnInfo(name = "ai_source_text") val aiSourceText: String = "",
+    @ColumnInfo(name = "play_segments_json") val playSegmentsJson: String = ""
+)
+
+@Entity(
+    tableName = "ai_messages",
+    foreignKeys = [
+        ForeignKey(
+            entity = AccountEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["account_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["account_id", "created_at"])
+    ]
+)
+data class AiChatMessageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    @ColumnInfo(name = "account_id") val accountId: Long,
+    @ColumnInfo(name = "client_id") val clientId: String,
+    val role: String,
+    val text: String,
+    @ColumnInfo(name = "query_card_json") val queryCardJson: String = "",
+    @ColumnInfo(name = "drafts_json") val draftsJson: String = "",
+    @ColumnInfo(name = "created_at") val createdAt: Long
 )
 
 @Entity(

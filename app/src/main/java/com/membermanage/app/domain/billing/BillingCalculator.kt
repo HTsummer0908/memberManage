@@ -38,6 +38,24 @@ data class BillingResult(
     val addonPreviews: List<AddonPreview> = emptyList()
 )
 
+data class PlaySegmentInput(
+    val start: LocalDateTime,
+    val end: LocalDateTime,
+    val config: BillingConfigEntity,
+    val rules: List<PriceRuleEntity>
+)
+
+@Serializable
+data class PlaySegmentRecord(
+    val configId: Long,
+    val configName: String,
+    val startMillis: Long,
+    val endMillis: Long,
+    val actualMinutes: Int,
+    val billedMinutes: Int,
+    val baseAmountCents: Long
+)
+
 private data class NormalizedInterval(
     val label: String,
     val startMinute: Int,
@@ -157,14 +175,13 @@ object BillingCalculator {
         val baseTotalCents = baseSegments.sumOf { it.amountCents }
 
         // Calculate add-ons (can overlap each other and base rules)
-        val addonPreviews = mutableListOf<AddonPreview>()
-        val addonSegments = mutableListOf<BillingSegment>()
-
-        for (addon in selectedAddons) {
-            val preview = calculateAddonMatch(start, effectiveEnd, billedMinutes, isMultiDay, addon)
-            addonPreviews.add(preview.first)
-            preview.second?.let { addonSegments.add(it) }
-        }
+        val (addonPreviews, addonSegments) = calculateAddonList(
+            start = start,
+            effectiveEnd = effectiveEnd,
+            billedMinutes = billedMinutes,
+            isMultiDay = isMultiDay,
+            selectedAddons = selectedAddons
+        )
 
         val addonTotalCents = addonPreviews.sumOf { it.amountCents }
         val allSegments = baseSegments + addonSegments
@@ -179,6 +196,82 @@ object BillingCalculator {
             addonTotalCents = addonTotalCents,
             addonPreviews = addonPreviews
         )
+    }
+
+    /**
+     * Calculates a multi-segment cross-mode play session (e.g., casual -> competitive -> casual)
+     * with order-level add-ons computed over the overall play window.
+     */
+    fun calculateMultiSegment(
+        segments: List<PlaySegmentInput>,
+        selectedAddons: List<BillingAddonEntity> = emptyList()
+    ): BillingResult {
+        val validInputs = segments.filter { it.end.isAfter(it.start) }
+        if (validInputs.isEmpty()) {
+            return BillingResult(0, 0, 0L, emptyList())
+        }
+        if (validInputs.size == 1) {
+            val single = validInputs.first()
+            return calculate(single.start, single.end, single.config, single.rules, selectedAddons)
+        }
+
+        val hasMultipleConfigs = validInputs.map { it.config.id to it.config.name }.distinct().size > 1
+        val baseSegments = mutableListOf<BillingSegment>()
+        var totalActualMinutes = 0
+        var totalBilledMinutes = 0
+        var baseTotalCents = 0L
+
+        for (input in validInputs) {
+            val res = calculate(input.start, input.end, input.config, input.rules, emptyList())
+            totalActualMinutes += res.actualMinutes
+            totalBilledMinutes += res.billedMinutes
+            baseTotalCents += res.baseTotalCents
+            res.segments.forEach { seg ->
+                val prefixedLabel = if (hasMultipleConfigs) "[${input.config.name}] ${seg.label}" else seg.label
+                baseSegments.add(seg.copy(label = prefixedLabel))
+            }
+        }
+
+        val overallStart = validInputs.first().start.truncatedTo(ChronoUnit.MINUTES)
+        val overallEffectiveEnd = overallStart.plusMinutes(totalBilledMinutes.toLong())
+        val isMultiDay = overallStart.toLocalDate() != overallEffectiveEnd.toLocalDate()
+
+        val (addonPreviews, addonSegments) = calculateAddonList(
+            start = overallStart,
+            effectiveEnd = overallEffectiveEnd,
+            billedMinutes = totalBilledMinutes,
+            isMultiDay = isMultiDay,
+            selectedAddons = selectedAddons
+        )
+        val addonTotalCents = addonPreviews.sumOf { it.amountCents }
+
+        return BillingResult(
+            actualMinutes = totalActualMinutes,
+            billedMinutes = totalBilledMinutes,
+            totalCents = baseTotalCents + addonTotalCents,
+            segments = baseSegments + addonSegments,
+            baseTotalCents = baseTotalCents,
+            addonTotalCents = addonTotalCents,
+            addonPreviews = addonPreviews
+        )
+    }
+
+    private fun calculateAddonList(
+        start: LocalDateTime,
+        effectiveEnd: LocalDateTime,
+        billedMinutes: Int,
+        isMultiDay: Boolean,
+        selectedAddons: List<BillingAddonEntity>
+    ): Pair<List<AddonPreview>, List<BillingSegment>> {
+        val addonPreviews = mutableListOf<AddonPreview>()
+        val addonSegments = mutableListOf<BillingSegment>()
+
+        for (addon in selectedAddons) {
+            val preview = calculateAddonMatch(start, effectiveEnd, billedMinutes, isMultiDay, addon)
+            addonPreviews.add(preview.first)
+            preview.second?.let { addonSegments.add(it) }
+        }
+        return addonPreviews to addonSegments
     }
 
     fun previewAddonForRange(

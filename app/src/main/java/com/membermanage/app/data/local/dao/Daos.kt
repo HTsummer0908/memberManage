@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
 import com.membermanage.app.data.local.entity.AccountEntity
+import com.membermanage.app.data.local.entity.AiChatMessageEntity
 import com.membermanage.app.data.local.entity.BillingAddonEntity
 import com.membermanage.app.data.local.entity.BillingConfigEntity
 import com.membermanage.app.data.local.entity.BillingConfigWithRules
@@ -222,5 +223,23 @@ interface TransactionDao {
     suspend fun markDeleted(accountId: Long, txId: Long, deletedAt: Long)
 
     @Query("DELETE FROM transactions WHERE account_id = :accountId")
+    suspend fun deleteAllForAccount(accountId: Long)
+}
+
+@Dao
+interface AiMessageDao {
+    @Query("SELECT * FROM ai_messages WHERE account_id = :accountId ORDER BY created_at ASC, id ASC")
+    fun observeMessages(accountId: Long): Flow<List<AiChatMessageEntity>>
+
+    @Query("SELECT * FROM ai_messages WHERE account_id = :accountId ORDER BY created_at ASC, id ASC")
+    suspend fun getMessagesOnce(accountId: Long): List<AiChatMessageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(message: AiChatMessageEntity): Long
+
+    @Query("UPDATE ai_messages SET drafts_json = :draftsJson WHERE account_id = :accountId AND client_id = :clientId")
+    suspend fun updateDraftsJson(accountId: Long, clientId: String, draftsJson: String)
+
+    @Query("DELETE FROM ai_messages WHERE account_id = :accountId")
     suspend fun deleteAllForAccount(accountId: Long)
 }

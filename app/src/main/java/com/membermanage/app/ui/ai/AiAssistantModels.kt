@@ -89,6 +89,7 @@ data class AiBillDraft(
     val note: String = "",
     val sourceSnippet: String = "",
     val status: AiDraftStatus = AiDraftStatus.PENDING_VERIFY,
+    val confirmedTxId: Long? = null,
     val confirmedAtMillis: Long? = null
 ) {
     val totalPlayMinutes: Int
