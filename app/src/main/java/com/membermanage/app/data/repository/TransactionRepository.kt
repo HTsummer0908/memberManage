@@ -40,7 +40,8 @@ class TransactionRepository(private val db: AppDatabase) {
         giftCents: Long = 0L,
         note: String = "",
         entrySource: String = EntrySource.MANUAL,
-        aiSourceText: String = ""
+        aiSourceText: String = "",
+        occurredAtMillis: Long? = null
     ): Result<Long> {
         if (amountCents <= 0L) {
             return Result.failure(IllegalArgumentException("充值金额必须大于 0"))
@@ -59,7 +60,8 @@ class TransactionRepository(private val db: AppDatabase) {
                     giftCents = giftCents,
                     note = note,
                     entrySource = entrySource,
-                    aiSourceText = aiSourceText
+                    aiSourceText = aiSourceText,
+                    occurredAtMillis = occurredAtMillis
                 )
             }
         }
@@ -72,7 +74,8 @@ class TransactionRepository(private val db: AppDatabase) {
         giftCents: Long = 0L,
         note: String = "",
         entrySource: String = EntrySource.MANUAL,
-        aiSourceText: String = ""
+        aiSourceText: String = "",
+        occurredAtMillis: Long? = null
     ): Result<Long> {
         if (amountCents <= 0L) {
             return Result.failure(IllegalArgumentException("充值金额必须大于 0"))
@@ -90,7 +93,8 @@ class TransactionRepository(private val db: AppDatabase) {
                     giftCents = giftCents,
                     note = note,
                     entrySource = entrySource,
-                    aiSourceText = aiSourceText
+                    aiSourceText = aiSourceText,
+                    occurredAtMillis = occurredAtMillis
                 )
             }
         }
@@ -103,9 +107,11 @@ class TransactionRepository(private val db: AppDatabase) {
         giftCents: Long,
         note: String,
         entrySource: String,
-        aiSourceText: String
+        aiSourceText: String,
+        occurredAtMillis: Long?
     ): Long {
         val now = System.currentTimeMillis()
+        val txCreatedAt = occurredAtMillis ?: now
         val newBalance = member.balanceCents + amountCents + giftCents
         memberDao.update(
             member.copy(
@@ -124,7 +130,7 @@ class TransactionRepository(private val db: AppDatabase) {
                 giftCents = giftCents,
                 balanceAfterCents = newBalance,
                 note = note.trim(),
-                createdAt = now,
+                createdAt = txCreatedAt,
                 entrySource = entrySource,
                 aiSourceText = aiSourceText
             )
@@ -145,7 +151,8 @@ class TransactionRepository(private val db: AppDatabase) {
         selectedAddonNames: List<String> = emptyList(),
         entrySource: String = EntrySource.MANUAL,
         aiSourceText: String = "",
-        playSegmentsJson: String = ""
+        playSegmentsJson: String = "",
+        occurredAtMillis: Long? = null
     ): Result<Long> {
         if (endTimeMillis <= startTimeMillis) {
             return Result.failure(IllegalArgumentException("结束时间必须晚于开始时间"))
@@ -171,7 +178,8 @@ class TransactionRepository(private val db: AppDatabase) {
                     note = note,
                     entrySource = entrySource,
                     aiSourceText = aiSourceText,
-                    playSegmentsJson = playSegmentsJson
+                    playSegmentsJson = playSegmentsJson,
+                    occurredAtMillis = occurredAtMillis
                 )
             }
         }
@@ -195,7 +203,8 @@ class TransactionRepository(private val db: AppDatabase) {
         selectedAddonNames: List<String> = emptyList(),
         entrySource: String = EntrySource.MANUAL,
         aiSourceText: String = "",
-        playSegmentsJson: String = ""
+        playSegmentsJson: String = "",
+        occurredAtMillis: Long? = null
     ): Result<Long> {
         if (endTimeMillis <= startTimeMillis) {
             return Result.failure(IllegalArgumentException("结束时间必须晚于开始时间"))
@@ -227,7 +236,8 @@ class TransactionRepository(private val db: AppDatabase) {
                     note = txNote,
                     entrySource = entrySource,
                     aiSourceText = aiSourceText,
-                    playSegmentsJson = playSegmentsJson
+                    playSegmentsJson = playSegmentsJson,
+                    occurredAtMillis = occurredAtMillis
                 )
             }
         }
@@ -294,9 +304,11 @@ class TransactionRepository(private val db: AppDatabase) {
         note: String,
         entrySource: String,
         aiSourceText: String,
-        playSegmentsJson: String
+        playSegmentsJson: String,
+        occurredAtMillis: Long?
     ): Long {
         val now = System.currentTimeMillis()
+        val txCreatedAt = occurredAtMillis ?: now
         val newBalance = if (paymentMode == PaymentMode.DIRECT_PAY) {
             member.balanceCents
         } else {
@@ -326,7 +338,7 @@ class TransactionRepository(private val db: AppDatabase) {
                 calculatedCents = billingResult.totalCents,
                 feeBreakdownJson = json.encodeToString(billingResult.segments),
                 note = note.trim(),
-                createdAt = now,
+                createdAt = txCreatedAt,
                 configId = configId,
                 selectedAddonNamesJson = PlayBillPolicy.encodeAddonNames(selectedAddonNames),
                 entrySource = entrySource,
@@ -518,7 +530,8 @@ class TransactionRepository(private val db: AppDatabase) {
         paymentMode: String = PaymentMode.BALANCE,
         note: String = "",
         entrySource: String = EntrySource.MANUAL,
-        aiSourceText: String = ""
+        aiSourceText: String = "",
+        occurredAtMillis: Long? = null
     ): Result<Long> {
         if (amountCents <= 0L) {
             return Result.failure(IllegalArgumentException("消费金额必须大于 0"))
@@ -534,7 +547,8 @@ class TransactionRepository(private val db: AppDatabase) {
                     paymentMode = paymentMode,
                     note = note,
                     entrySource = entrySource,
-                    aiSourceText = aiSourceText
+                    aiSourceText = aiSourceText,
+                    occurredAtMillis = occurredAtMillis
                 )
             }
         }
@@ -547,7 +561,8 @@ class TransactionRepository(private val db: AppDatabase) {
         paymentMode: String = PaymentMode.DIRECT_PAY,
         note: String = "",
         entrySource: String = EntrySource.MANUAL,
-        aiSourceText: String = ""
+        aiSourceText: String = "",
+        occurredAtMillis: Long? = null
     ): Result<Long> {
         if (amountCents <= 0L) {
             return Result.failure(IllegalArgumentException("消费金额必须大于 0"))
@@ -562,7 +577,8 @@ class TransactionRepository(private val db: AppDatabase) {
                     paymentMode = paymentMode,
                     note = note,
                     entrySource = entrySource,
-                    aiSourceText = aiSourceText
+                    aiSourceText = aiSourceText,
+                    occurredAtMillis = occurredAtMillis
                 )
             }
         }
@@ -575,9 +591,11 @@ class TransactionRepository(private val db: AppDatabase) {
         paymentMode: String,
         note: String,
         entrySource: String,
-        aiSourceText: String
+        aiSourceText: String,
+        occurredAtMillis: Long?
     ): Long {
         val now = System.currentTimeMillis()
+        val txCreatedAt = occurredAtMillis ?: now
         val newBalance = if (paymentMode == PaymentMode.DIRECT_PAY) {
             member.balanceCents
         } else {
@@ -600,7 +618,7 @@ class TransactionRepository(private val db: AppDatabase) {
                 balanceAfterCents = newBalance,
                 calculatedCents = amountCents,
                 note = note.trim(),
-                createdAt = now,
+                createdAt = txCreatedAt,
                 entrySource = entrySource,
                 aiSourceText = aiSourceText
             )

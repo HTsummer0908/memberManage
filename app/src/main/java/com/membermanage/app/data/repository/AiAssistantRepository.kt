@@ -75,6 +75,7 @@ private data class StoredBillDraft(
     val isPaymentModeConfirmed: Boolean = true,
     val isAmountConfirmed: Boolean = true,
     val missingFields: List<String> = emptyList(),
+    val occurredAtMillis: Long? = null,
     val confirmedTxId: Long? = null,
     val confirmedAtMillis: Long? = null
 )
@@ -208,6 +209,7 @@ class AiAssistantRepository(private val db: AppDatabase) {
             isPaymentModeConfirmed = isPaymentModeConfirmed,
             isAmountConfirmed = isAmountConfirmed,
             missingFields = missingFields,
+            occurredAtMillis = occurredAt.atZone(zone).toInstant().toEpochMilli(),
             confirmedTxId = confirmedTxId,
             confirmedAtMillis = confirmedAtMillis
         )
@@ -251,6 +253,8 @@ class AiAssistantRepository(private val db: AppDatabase) {
             isPaymentModeConfirmed = isPaymentModeConfirmed,
             isAmountConfirmed = isAmountConfirmed,
             missingFields = missingFields,
+            occurredAt = occurredAtMillis?.let { LocalDateTime.ofInstant(Instant.ofEpochMilli(it), zone) }
+                ?: LocalDateTime.ofInstant(Instant.ofEpochMilli(System.currentTimeMillis()), zone),
             confirmedTxId = confirmedTxId,
             confirmedAtMillis = confirmedAtMillis
         )

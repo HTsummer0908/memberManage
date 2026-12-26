@@ -32,6 +32,7 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -81,6 +82,7 @@ internal data class LlmBookkeepingItem(
     val kind: String = "PLAY_CONSUME", // "PLAY_CONSUME" | "RECHARGE" | "MANUAL_CONSUME"
     val customerName: String = "",
     val customerWalkInConfirmed: Boolean = false,
+    val occurredDate: String = "", // "YYYY-MM-DD"
     val paymentMode: String = "", // "BALANCE" | "DIRECT_PAY" | ""
     val paymentModeProvided: Boolean = false,
     val amountYuan: Double = 0.0,
@@ -166,7 +168,8 @@ class AiLlmClient {
             val currentSignals = AiDraftValidator.inspectInputSignals(
                 rawText = userText,
                 members = members,
-                billingConfigs = billingConfigs
+                billingConfigs = billingConfigs,
+                now = now
             )
 
             val systemPrompt = buildSystemPrompt(
@@ -461,7 +464,8 @@ class AiLlmClient {
                 AiDraftValidator.inspectInputSignals(
                     rawText = "${pendingMatch.sourceSnippet}；$userText",
                     members = members,
-                    billingConfigs = billingConfigs
+                    billingConfigs = billingConfigs,
+                    now = now
                 )
             } else {
                 signals
@@ -578,6 +582,16 @@ class AiLlmClient {
             else -> PaymentMode.DIRECT_PAY
         }
 
+        val itemDateFromQuote = item.sourceQuote.takeIf { it.isNotBlank() }?.let { q ->
+            val (d, explicit) = AiTextNormalizer.extractExplicitDate(q, now)
+            if (explicit) d else null
+        }
+        val llmDate = parseLocalDate(item.occurredDate)
+        val resolvedDate = itemDateFromQuote
+            ?: llmDate
+            ?: if (signals.hasExplicitDate) signals.detectedDate else (pendingFallback?.effectiveBillDate ?: now.toLocalDate())
+        val resolvedOccurredAt = LocalDateTime.of(resolvedDate, now.toLocalTime())
+
         val rawDraft = when (kind) {
             AiDraftKind.RECHARGE -> {
                 val amountConfirmed = (item.amountProvided && signals.hasAmountSignal && item.amountYuan > 0.0) ||
@@ -604,7 +618,8 @@ class AiLlmClient {
                     sourceSnippet = effectiveSourceSnippet,
                     isCustomerConfirmed = isCustomerConfirmed,
                     isPaymentModeConfirmed = true,
-                    isAmountConfirmed = amountConfirmed && cents > 0L
+                    isAmountConfirmed = amountConfirmed && cents > 0L,
+                    occurredAt = resolvedOccurredAt
                 )
             }
 
@@ -631,19 +646,21 @@ class AiLlmClient {
                     sourceSnippet = effectiveSourceSnippet,
                     isCustomerConfirmed = isCustomerConfirmed,
                     isPaymentModeConfirmed = paymentModeConfirmed,
-                    isAmountConfirmed = amountConfirmed && cents > 0L
+                    isAmountConfirmed = amountConfirmed && cents > 0L,
+                    occurredAt = resolvedOccurredAt
                 )
             }
 
             AiDraftKind.PLAY_CONSUME -> {
                 val singleConfigOnly = billingConfigs.size <= 1
                 val resolvedSegments = mutableListOf<AiPlaySegmentDraft>()
+                val fallbackAnchor = LocalDateTime.of(resolvedDate, now.toLocalTime())
 
                 item.segments.forEachIndexed { idx, seg ->
                     val prevResolvedEnd = resolvedSegments.lastOrNull()?.endTime
                     val prevSeg = pendingFallback?.segments?.getOrNull(idx)
-                    val parsedStart = parseLocalDateTime(seg.startTime, now)
-                    val parsedEnd = parseLocalDateTime(seg.endTime, now)
+                    val parsedStart = parseLocalDateTime(seg.startTime, fallbackAnchor)
+                    val parsedEnd = parseLocalDateTime(seg.endTime, fallbackAnchor)
 
                     val hasExactTiming = parsedStart != null && parsedEnd != null
                     val timeConfirmed = (seg.timeProvided && signals.hasAnyPlayTiming && hasExactTiming) ||
@@ -651,12 +668,18 @@ class AiLlmClient {
 
                     // IMPORTANT: Preserve explicit parsedStart/parsedEnd verbatim (even when there is a rest gap
                     // between segments or duration < 30 minutes). Only link to prevResolvedEnd if start was omitted!
-                    val start = parsedStart
+                    var start = parsedStart
                         ?: if (seg.isContiguousFromPrev && prevResolvedEnd != null) prevResolvedEnd
                         else prevSeg?.startTime
-                        ?: now.minusHours(1).withSecond(0).withNano(0)
+                        ?: fallbackAnchor.minusHours(1).withSecond(0).withNano(0)
 
                     var end = parsedEnd ?: prevSeg?.endTime ?: start.plusHours(1)
+                    // Guard: if LLM kept today's date even though item explicitly belongs to a historical date
+                    if (signals.hasExplicitDate && start.toLocalDate() == now.toLocalDate() && resolvedDate != now.toLocalDate()) {
+                        val deltaDays = java.time.temporal.ChronoUnit.DAYS.between(start.toLocalDate(), resolvedDate)
+                        start = start.plusDays(deltaDays)
+                        end = end.plusDays(deltaDays)
+                    }
                     if (!end.isAfter(start)) {
                         end = end.plusDays(1)
                     }
@@ -748,7 +771,8 @@ class AiLlmClient {
                     sourceSnippet = effectiveSourceSnippet,
                     isCustomerConfirmed = isCustomerConfirmed,
                     isPaymentModeConfirmed = paymentModeConfirmed,
-                    isAmountConfirmed = true
+                    isAmountConfirmed = true,
+                    occurredAt = finalSegments.firstOrNull()?.startTime ?: resolvedOccurredAt
                 )
                 AiDraftCalculator.recalculatePlayDraft(baseDraft, billingConfigs)
             }
@@ -910,6 +934,7 @@ class AiLlmClient {
             已有客户名单：$membersText
 
             本地正则预检提取参考：
+            - 识别到的账单日期：${signals.detectedDate}（是否明确提及历史/相对日期：${signals.hasExplicitDate}）
             - 识别到的起止时间段：$detectedSpansText
             - 检测到明确时长：${signals.hasDuration}
             - 检测到明确金额数字：${signals.hasAmountSignal}
@@ -932,6 +957,7 @@ class AiLlmClient {
                   "kind": "PLAY_CONSUME" 或 "RECHARGE" 或 "MANUAL_CONSUME",
                   "customerName": "纯人名(如小西/张三)，去掉'客户'/'散客'前缀，未提到则填空字符串",
                   "customerWalkInConfirmed": true或false,
+                  "occurredDate": "YYYY-MM-DD（如果提到历史日期如12月20号、3天前、上周五，务必换算填准；未提则填今天）",
                   "paymentMode": "BALANCE" 或 "DIRECT_PAY" 或 "",
                   "paymentModeProvided": true或false,
                   "amountYuan": 0.0,
@@ -958,7 +984,7 @@ class AiLlmClient {
             严格规则（务必遵守）：
             1. 严禁编造或脑补用户未提供的信息！没说金额则 amountProvided=false, amountYuan=0；没说时间/时长则 timeProvided=false；没说计费方案则 configProvided=false；没说现结/微信/支付宝/扣余额则 paymentModeProvided=false；
             2. **精准保留每一段起止时间与中间休息空档**：例如“凌晨2点11分开竞技，到3点04，3点17分到3点24休闲”，必须严格拆成第1段 `02:11~03:04`（竞技）和第2段 `03:17~03:24`（休闲）！绝不允许把第2段起始改写成 `03:04`，也不允许把 7 分钟拉长成 30 分钟！
-            3. `凌晨`（00:00~05:59）请保持对应凌晨日期（例如当前在凌晨前后说的“凌晨2点11分”就是当天的 `02:11`）；若从“今晚/昨晚 23点”跨到“凌晨2点”，endTime 日期加 1 天；
+            3. **支持任意历史日期补录**：若用户提到 `2026-12-20`、`12月20号`、`3天前`、`上周五`、`前天` 等，务必将对应日期准确填进 `occurredDate`（`YYYY-MM-DD`）以及 `segments` 的 `startTime`/`endTime`；`凌晨`（00:00~05:59）请保持对应凌晨日期；若从 `23点` 跨到 `凌晨2点`，`endTime` 日期加 1 天；
             4. 如果同一个人在同一场游玩先后切换不同模式（哪怕中间有休息间隔），仍合并成 1 条 `PLAY_CONSUME`，按时间顺序放进 `segments` 数组；若一句话有不同人的账单，拆成 `items` 数组的多条；
             5. 如果用户是在查营收/统计/余额/回头客，`intent` 设为 `"query"`，`items` 留空。
         """.trimIndent()
@@ -977,6 +1003,12 @@ class AiLlmClient {
         } else {
             trimmed
         }
+    }
+
+    private fun parseLocalDate(raw: String): LocalDate? {
+        val text = raw.trim()
+        if (text.isBlank()) return null
+        return runCatching { LocalDate.parse(text) }.getOrNull()
     }
 
     private fun parseLocalDateTime(raw: String, fallbackNow: LocalDateTime): LocalDateTime? {

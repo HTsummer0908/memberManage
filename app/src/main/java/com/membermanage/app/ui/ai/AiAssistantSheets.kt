@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
@@ -67,6 +68,7 @@ import com.membermanage.app.ui.components.ClockTimePickerDialog
 import com.membermanage.app.ui.components.DurationWheelPickerDialog
 import com.membermanage.app.ui.components.LedgerCard
 import com.membermanage.app.ui.components.SegmentedPillBar
+import com.membermanage.app.ui.components.SimpleDatePickerDialog
 import com.membermanage.app.ui.components.StatusPill
 import com.membermanage.app.ui.theme.ArrearsRed
 import com.membermanage.app.ui.theme.ExpenseOrange
@@ -323,10 +325,12 @@ fun AiSegmentEditorSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val timeFmt = remember { DateTimeFormatter.ofPattern("HH:mm") }
+    val dateFmt = remember { DateTimeFormatter.ofPattern("yyyy-MM-dd") }
 
     var workingDraft by remember(draft) {
         mutableStateOf(AiDraftCalculator.recalculatePlayDraft(draft, billingConfigs, preserveCustomAmount = true))
     }
+    var pickingBillDate by remember { mutableStateOf(false) }
     var pickingConfigSegIndex by remember { mutableIntStateOf(-1) }
     var pickingStartTimeSegIndex by remember { mutableIntStateOf(-1) }
     var pickingEndTimeSegIndex by remember { mutableIntStateOf(-1) }
@@ -381,6 +385,44 @@ fun AiSegmentEditorSheet(
                     fontWeight = FontWeight.Bold,
                     color = PrimaryBlue
                 )
+            }
+
+            Surface(
+                onClick = { pickingBillDate = true },
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CalendarMonth,
+                            contentDescription = null,
+                            tint = PrimaryBlue,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "账单日期：${workingDraft.effectiveBillDate.format(dateFmt)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Text(
+                        text = "切换历史日期",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = PrimaryBlue,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
 
             if (hasOverlap) {
@@ -765,6 +807,17 @@ fun AiSegmentEditorSheet(
             }
         )
     }
+
+    if (pickingBillDate) {
+        SimpleDatePickerDialog(
+            initialDate = workingDraft.effectiveBillDate,
+            onDismiss = { pickingBillDate = false },
+            onConfirm = { pickedDate ->
+                workingDraft = AiDraftCalculator.shiftDraftToDate(workingDraft, pickedDate, billingConfigs)
+                pickingBillDate = false
+            }
+        )
+    }
 }
 
 @Composable
@@ -859,6 +912,7 @@ fun AiLedgerTracePreviewDialog(
     onDismiss: () -> Unit
 ) {
     val timeFmt = remember { DateTimeFormatter.ofPattern("HH:mm") }
+    val dateFmt = remember { DateTimeFormatter.ofPattern("yyyy-MM-dd") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -928,6 +982,12 @@ fun AiLedgerTracePreviewDialog(
                                 color = if (draft.kind == AiDraftKind.RECHARGE) IncomeGreen else ExpenseOrange
                             )
                         }
+
+                        Text(
+                            text = "账单日期：${draft.effectiveBillDate.format(dateFmt)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
 
                         if (draft.kind == AiDraftKind.PLAY_CONSUME && draft.segments.isNotEmpty()) {
                             Text(

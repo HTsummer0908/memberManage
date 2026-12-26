@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
 import com.membermanage.app.data.local.entity.BillingConfigWithRules
@@ -1122,6 +1123,11 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
     private suspend fun persistSingleAiDraft(accountId: Long, draft: AiBillDraft): Result<Long> {
         val txRepo = container.transactionRepository
         val zone = ZoneId.systemDefault()
+        val isHistorical = draft.effectiveBillDate != LocalDate.now(zone)
+        val historicalOccurredMillis = if (isHistorical) {
+            draft.occurredAt.atZone(zone).toInstant().toEpochMilli()
+        } else null
+
         return when (draft.kind) {
             AiDraftKind.RECHARGE -> {
                 val mId = draft.matchedMemberId
@@ -1133,7 +1139,8 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
                         giftCents = draft.giftCents,
                         note = draft.note,
                         entrySource = EntrySource.AI_ASSISTANT,
-                        aiSourceText = draft.sourceSnippet
+                        aiSourceText = draft.sourceSnippet,
+                        occurredAtMillis = historicalOccurredMillis
                     )
                 } else {
                     txRepo.createWalkInAndRecharge(
@@ -1143,7 +1150,8 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
                         giftCents = draft.giftCents,
                         note = draft.note,
                         entrySource = EntrySource.AI_ASSISTANT,
-                        aiSourceText = draft.sourceSnippet
+                        aiSourceText = draft.sourceSnippet,
+                        occurredAtMillis = historicalOccurredMillis
                     )
                 }
             }
@@ -1158,7 +1166,8 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
                         paymentMode = draft.paymentMode,
                         note = draft.note,
                         entrySource = EntrySource.AI_ASSISTANT,
-                        aiSourceText = draft.sourceSnippet
+                        aiSourceText = draft.sourceSnippet,
+                        occurredAtMillis = historicalOccurredMillis
                     )
                 } else {
                     txRepo.createWalkInAndManualConsume(
@@ -1168,7 +1177,8 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
                         paymentMode = draft.paymentMode,
                         note = draft.note,
                         entrySource = EntrySource.AI_ASSISTANT,
-                        aiSourceText = draft.sourceSnippet
+                        aiSourceText = draft.sourceSnippet,
+                        occurredAtMillis = historicalOccurredMillis
                     )
                 }
             }
@@ -1210,6 +1220,7 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
                 val segmentsJson = if (records.size > 1) aiSegmentJson.encodeToString(records) else ""
                 val startMillis = segmentInputs.first().start.atZone(zone).toInstant().toEpochMilli()
                 val endMillis = segmentInputs.last().end.atZone(zone).toInstant().toEpochMilli()
+                val playOccurredMillis = if (isHistorical) startMillis else null
                 val primaryConfigId = segmentInputs.first().config.id
                 val combinedName = draft.combinedConfigTitle
 
@@ -1229,7 +1240,8 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
                         selectedAddonNames = draft.selectedAddonNames,
                         entrySource = EntrySource.AI_ASSISTANT,
                         aiSourceText = draft.sourceSnippet,
-                        playSegmentsJson = segmentsJson
+                        playSegmentsJson = segmentsJson,
+                        occurredAtMillis = playOccurredMillis
                     )
                 } else {
                     txRepo.createWalkInAndRecordPlayConsume(
@@ -1246,7 +1258,8 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
                         selectedAddonNames = draft.selectedAddonNames,
                         entrySource = EntrySource.AI_ASSISTANT,
                         aiSourceText = draft.sourceSnippet,
-                        playSegmentsJson = segmentsJson
+                        playSegmentsJson = segmentsJson,
+                        occurredAtMillis = playOccurredMillis
                     )
                 }
             }

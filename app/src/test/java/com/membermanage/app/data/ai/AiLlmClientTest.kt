@@ -24,6 +24,7 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicBoolean
@@ -311,5 +312,38 @@ class AiLlmClientTest {
             runCatching { serverSocket.close() }
             runCatching { serverThread.join(1000) }
         }
+    }
+
+    @Test
+    fun `maps historical occurredDate onto recharge and play drafts`() {
+        val structured = client.decodeStructuredReply(
+            """
+            {
+              "intent": "bookkeeping",
+              "reply": "已记录历史账单：",
+              "items": [
+                {
+                  "kind": "RECHARGE",
+                  "customerName": "张三",
+                  "occurredDate": "2026-12-20",
+                  "amountYuan": 200,
+                  "amountProvided": true
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        val msg = client.convertStructuredReplyToChatMessage(
+            structured = structured,
+            rawUserText = "12月20号张三充值200元",
+            members = sampleMembers(),
+            billingConfigs = sampleConfigs(),
+            transactions = emptyList(),
+            now = LocalDateTime.of(2026, 12, 27, 2, 0),
+            zoneId = ZoneId.systemDefault()
+        )
+        val draft = msg.drafts.single()
+        assertEquals(LocalDate.of(2026, 12, 20), draft.effectiveBillDate)
+        assertEquals(20000L, draft.finalAmountCents)
     }
 }

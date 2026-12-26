@@ -19,6 +19,8 @@ data class ExtractedTimeSpan(
 
 data class AiNormalizedAnalysis(
     val normalizedText: String,
+    val detectedDate: LocalDate,
+    val hasExplicitDate: Boolean,
     val timeSpans: List<ExtractedTimeSpan>,
     val standaloneDurationsMinutes: List<Int>,
     val amountValuesYuan: List<Double>,
@@ -43,7 +45,7 @@ object AiTextNormalizer {
     private val durationHoursRegex = Regex("""(\d+(?:\.\d+)?)\s*(?:个?小时|小时|h|H)""")
     private val durationMinutesRegex = Regex("""(\d+)\s*分钟""")
     private val explicitAmountRegex = Regex(
-        """(?:(\d+(?:\.\d{1,2})?)\s*(?:元|块钱|块|rmb|RMB)|(?:充|充值|花|花了|消费|付|付了|收|收了|买[^，。；\d]{0,6}?花?)\s*(\d+(?:\.\d{1,2})?))"""
+        """(?:(\d+(?:\.\d{1,2})?)\s*(?:元|块钱|块|rmb|RMB)|(?:充|充值|花|花了|消费|付|付了|收|收了|买[^，。；\d]{0,6}?花?)\s*(\d+(?:\.\d{1,2})?)(?![\d年月日号天点时分:]))"""
     )
     private val paymentKeywordRegex = Regex(
         """(现结|微信|支付宝|现金|转账|扫码|二维码|付现|实付|直付|免密|直接付|扣余额|余额扣|余额|刷卡|扣卡|会员卡|卡内|挂账|记账)"""
@@ -68,6 +70,7 @@ object AiTextNormalizer {
         now: LocalDateTime = LocalDateTime.now()
     ): AiNormalizedAnalysis {
         val normalized = normalizeText(rawText)
+        val (detectedDate, hasExplicitDate) = extractExplicitDate(normalized, now)
         val matchedMembers = members.filter { m ->
             m.name.isNotBlank() && rawText.contains(m.name, ignoreCase = true)
         }
@@ -82,12 +85,14 @@ object AiTextNormalizer {
             isAddonNegated(rawText, addon.name)
         }.map { it.name }.toSet()
 
-        val timeSpans = extractTimeSpans(normalized, now)
+        val timeSpans = extractTimeSpans(normalized, now, baseDateOverride = detectedDate)
         val standaloneDurations = extractAllDurations(normalized)
         val amounts = extractAmounts(normalized)
 
         return AiNormalizedAnalysis(
             normalizedText = normalized,
+            detectedDate = detectedDate,
+            hasExplicitDate = hasExplicitDate,
             timeSpans = timeSpans,
             standaloneDurationsMinutes = standaloneDurations,
             amountValuesYuan = amounts,
@@ -184,9 +189,10 @@ object AiTextNormalizer {
      */
     fun extractTimeSpans(
         normalizedText: String,
-        now: LocalDateTime = LocalDateTime.now()
+        now: LocalDateTime = LocalDateTime.now(),
+        baseDateOverride: LocalDate? = null
     ): List<ExtractedTimeSpan> {
-        val baseDate = detectBaseDate(normalizedText, now)
+        val baseDate = baseDateOverride ?: extractExplicitDate(normalizedText, now).first
         val globalPeriodHint = detectGlobalPeriodHint(normalizedText)
 
         val tokens = clockTokenRegex.findAll(normalizedText).mapNotNull { m ->
@@ -514,13 +520,140 @@ object AiTextNormalizer {
         }.filter { it > 0.0 }.toList()
     }
 
-    private fun detectBaseDate(text: String, now: LocalDateTime): LocalDate {
-        return when {
-            text.contains("前天") -> now.toLocalDate().minusDays(2)
-            text.contains("昨晚") || text.contains("昨天") || text.contains("昨夜") || text.contains("昨早") ->
-                now.toLocalDate().minusDays(1)
-            else -> now.toLocalDate()
+    /**
+     * Parses explicit historical or relative calendar dates from Chinese text:
+     * "2026-12-20", "2026年12月20号", "12月20号", "12/20", "3天前", "上周五", "大前天", "前天", "昨天", "今天".
+     * Returns `(resolvedDate, hasExplicitDateMention)`.
+     */
+    fun extractExplicitDate(rawText: String, now: LocalDateTime = LocalDateTime.now()): Pair<LocalDate, Boolean> {
+        val today = now.toLocalDate()
+        val text = rawText.trim()
+
+        // 1. Full YYYY-MM-DD / YYYY/MM/DD / YYYY年M月D日/号
+        Regex("""(20\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*[日号]?""").find(text)?.let { m ->
+            val y = m.groupValues[1].toIntOrNull()
+            val mon = m.groupValues[2].toIntOrNull()
+            val d = m.groupValues[3].toIntOrNull()
+            if (y != null && mon != null && d != null) {
+                runCatching { LocalDate.of(y, mon, d) }.getOrNull()?.let { return it to true }
+            }
         }
+
+        // 2. Month & Day ("12月20号", "去年12月20日", "上个月15号")
+        Regex("""(?:(去年|今年|明年|上个?月)\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?(?!分)""").find(text)?.let { m ->
+            val yearHint = m.groupValues[1]
+            val mon = m.groupValues[2].toIntOrNull()
+            val d = m.groupValues[3].toIntOrNull()
+            if (mon != null && d != null) {
+                val baseYear = when {
+                    yearHint.contains("去年") -> today.year - 1
+                    yearHint.contains("明年") -> today.year + 1
+                    else -> today.year
+                }
+                runCatching { LocalDate.of(baseYear, mon, d) }.getOrNull()?.let { candidate ->
+                    val resolved = if (yearHint.isBlank() && candidate.isAfter(today.plusDays(1))) {
+                        candidate.minusYears(1)
+                    } else {
+                        candidate
+                    }
+                    return resolved to true
+                }
+            }
+        }
+
+        // 3. "上个月15号" (without explicit month number)
+        Regex("""上个?月\s*(\d{1,2})\s*[日号]""").find(text)?.let { m ->
+            val d = m.groupValues[1].toIntOrNull()
+            if (d != null && d in 1..31) {
+                val prevMonth = today.minusMonths(1)
+                val safeDay = d.coerceAtMost(prevMonth.lengthOfMonth())
+                return LocalDate.of(prevMonth.year, prevMonth.month, safeDay) to true
+            }
+        }
+
+        // 4. Slash M/D (e.g., "12/20", safe against clock/time dashes)
+        Regex("""(?<![\d.])(\d{1,2})/(\d{1,2})(?![/\d:])""").find(text)?.let { m ->
+            val mon = m.groupValues[1].toIntOrNull()
+            val d = m.groupValues[2].toIntOrNull()
+            if (mon != null && d != null) {
+                runCatching { LocalDate.of(today.year, mon, d) }.getOrNull()?.let { candidate ->
+                    val resolved = if (candidate.isAfter(today.plusDays(1))) candidate.minusYears(1) else candidate
+                    return resolved to true
+                }
+            }
+        }
+
+        // 5. Relative day count ("3天前", "五天前")
+        Regex("""(\d+|[一二两三四五六七八九十]+)\s*天前""").find(text)?.let { m ->
+            val n = m.groupValues[1].toIntOrNull() ?: parseChineseInt(m.groupValues[1])
+            if (n != null && n in 1..3650) {
+                return today.minusDays(n.toLong()) to true
+            }
+        }
+
+        // 6. Weekdays ("上周五", "上星期三", "本周二", "这周一")
+        Regex("""(上上个?周|上周|上个周|上星期|本周|这周|这星期)([一二三四五六日天])""").find(text)?.let { m ->
+            val prefix = m.groupValues[1]
+            val targetDow = parseChineseDayOfWeek(m.groupValues[2])
+            if (targetDow != null) {
+                val currentMonday = today.minusDays((today.dayOfWeek.value - 1).toLong())
+                val weekMonday = when {
+                    prefix.startsWith("上上") -> currentMonday.minusWeeks(2)
+                    prefix.startsWith("上") -> currentMonday.minusWeeks(1)
+                    else -> currentMonday
+                }
+                val resolved = weekMonday.plusDays((targetDow.value - 1).toLong())
+                return resolved to true
+            }
+        }
+
+        // 7. Colloquial recent days
+        return when {
+            text.contains("大前天") -> today.minusDays(3) to true
+            text.contains("前天") -> today.minusDays(2) to true
+            text.contains("昨晚") || text.contains("昨天") || text.contains("昨夜") || text.contains("昨早") ->
+                today.minusDays(1) to true
+            text.contains("今天") || text.contains("今晚") || text.contains("今早") ->
+                today to true
+            else -> today to false
+        }
+    }
+
+    fun stripLeadingDatePhrases(rawText: String): String {
+        var s = rawText.trim()
+        val datePrefixRegex = Regex(
+            """^(?:20\d{2}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2}\s*[日号]?|(?:去年|今年|明年)?\s*\d{1,2}\s*月\s*\d{1,2}\s*[日号]?|上个?月\s*\d{1,2}\s*[日号]|\d{1,2}/\d{1,2}|(?:\d+|[一二两三四五六七八九十]+)\s*天前|(?:上上个?周|上周|上个周|上星期|本周|这周|这星期)[一二三四五六日天]|大前天|前天|昨晚|昨天|昨夜|昨早|今天|今晚|今早)[，,\s]*"""
+        )
+        while (true) {
+            val next = datePrefixRegex.replaceFirst(s, "").trim()
+            if (next == s) break
+            s = next
+        }
+        return s
+    }
+
+    /**
+     * Strips date expressions and clock tokens before extracting plain recharge/consume amounts
+     * so digits like "2026-12-20", "12月20号", or "3天前" are never mistaken for money amounts.
+     */
+    fun stripDateTokensForMoneySearch(normalizedText: String): String {
+        return normalizedText
+            .replace(Regex("""20\d{2}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2}\s*[日号]?"""), " ")
+            .replace(Regex("""(?:去年|今年|明年|上个?月)?\s*\d{1,2}\s*月\s*\d{1,2}\s*[日号]?"""), " ")
+            .replace(Regex("""(?<![\d.])\d{1,2}/\d{1,2}(?![/\d:])"""), " ")
+            .replace(Regex("""(\d+|[一二两三四五六七八九十]+)\s*天前"""), " ")
+            .replace(clockTokenRegex, " ")
+    }
+
+    private fun parseChineseDayOfWeek(ch: String): java.time.DayOfWeek? = when (ch) {
+        "一" -> java.time.DayOfWeek.MONDAY
+        "二" -> java.time.DayOfWeek.TUESDAY
+        "三" -> java.time.DayOfWeek.WEDNESDAY
+        "四" -> java.time.DayOfWeek.THURSDAY
+        "五" -> java.time.DayOfWeek.FRIDAY
+        "六" -> java.time.DayOfWeek.SATURDAY
+        "日", "天" -> java.time.DayOfWeek.SUNDAY
+        else -> null
     }
 
     private fun detectGlobalPeriodHint(text: String): String {

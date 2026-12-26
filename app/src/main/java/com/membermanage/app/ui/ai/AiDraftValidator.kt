@@ -4,9 +4,13 @@ import com.membermanage.app.data.local.entity.BillingAddonEntity
 import com.membermanage.app.data.local.entity.BillingConfigWithRules
 import com.membermanage.app.data.local.entity.MemberEntity
 import com.membermanage.app.util.Formatters
+import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
 data class AiInputSignals(
+    val detectedDate: LocalDate = LocalDate.now(),
+    val hasExplicitDate: Boolean = false,
     val hasTimeRange: Boolean,
     val hasDuration: Boolean,
     val hasAmountSignal: Boolean,
@@ -44,10 +48,13 @@ object AiDraftValidator {
     fun inspectInputSignals(
         rawText: String,
         members: List<MemberEntity>,
-        billingConfigs: List<BillingConfigWithRules>
+        billingConfigs: List<BillingConfigWithRules>,
+        now: LocalDateTime = LocalDateTime.now()
     ): AiInputSignals {
-        val analysis = AiTextNormalizer.analyze(rawText, members, billingConfigs)
+        val analysis = AiTextNormalizer.analyze(rawText, members, billingConfigs, now)
         return AiInputSignals(
+            detectedDate = analysis.detectedDate,
+            hasExplicitDate = analysis.hasExplicitDate,
             hasTimeRange = analysis.timeSpans.any { it.hasExplicitStartClock },
             hasDuration = analysis.standaloneDurationsMinutes.isNotEmpty(),
             hasAmountSignal = analysis.amountValuesYuan.isNotEmpty(),

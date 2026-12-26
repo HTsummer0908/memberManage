@@ -15,6 +15,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 
@@ -295,5 +296,39 @@ class AiMockEngineTest {
         assertEquals(LocalDateTime.of(2026, 12, 27, 3, 17), completed.segments[1].startTime)
         assertEquals(LocalDateTime.of(2026, 12, 27, 3, 24), completed.segments[1].endTime)
         assertEquals(3850L, completed.finalAmountCents)
+    }
+
+    @Test
+    fun `supports historical dates on play recharge and manual consume and shifts dates cleanly`() {
+        val now = LocalDateTime.of(2026, 12, 27, 1, 50)
+        val reply = AiMockEngine.processInput(
+            userText = "12月20号小西晚上7点到9点竞技现结；2026-12-18李四充值200；3天前张三买水花16元微信",
+            members = sampleMembers(),
+            billingConfigs = sampleConfigs(),
+            transactions = emptyList(),
+            now = now
+        )
+
+        assertEquals(3, reply.drafts.size)
+
+        val play = reply.drafts[0]
+        assertEquals("小西", play.displayCustomerName)
+        assertEquals(LocalDate.of(2026, 12, 20), play.effectiveBillDate)
+        assertEquals(LocalDateTime.of(2026, 12, 20, 19, 0), play.segments.single().startTime)
+        assertEquals(LocalDateTime.of(2026, 12, 20, 21, 0), play.segments.single().endTime)
+
+        val recharge = reply.drafts[1]
+        assertEquals("李四", recharge.displayCustomerName)
+        assertEquals(LocalDate.of(2026, 12, 18), recharge.effectiveBillDate)
+        assertEquals(20000L, recharge.finalAmountCents)
+
+        val manual = reply.drafts[2]
+        assertEquals("张三", manual.displayCustomerName)
+        assertEquals(LocalDate.of(2026, 12, 24), manual.effectiveBillDate)
+        assertEquals(1600L, manual.finalAmountCents)
+
+        val shifted = AiDraftCalculator.shiftDraftToDate(play, LocalDate.of(2026, 12, 19), sampleConfigs())
+        assertEquals(LocalDate.of(2026, 12, 19), shifted.effectiveBillDate)
+        assertEquals(LocalDateTime.of(2026, 12, 19, 19, 0), shifted.segments.single().startTime)
     }
 }

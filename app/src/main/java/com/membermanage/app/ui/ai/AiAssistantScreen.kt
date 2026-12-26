@@ -1,6 +1,5 @@
 package com.membermanage.app.ui.ai
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,6 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -42,7 +42,6 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -82,6 +81,7 @@ import com.membermanage.app.domain.billing.BillingCalculator
 import com.membermanage.app.ui.components.LedgerCard
 import com.membermanage.app.ui.components.MemberSearchPickerSheet
 import com.membermanage.app.ui.components.SegmentedPillBar
+import com.membermanage.app.ui.components.SimpleDatePickerDialog
 import com.membermanage.app.ui.components.StatusPill
 import com.membermanage.app.ui.theme.ArrearsRed
 import com.membermanage.app.ui.theme.ExpenseOrange
@@ -90,6 +90,7 @@ import com.membermanage.app.ui.theme.PrimaryBlue
 import com.membermanage.app.ui.theme.PrimaryIndigo
 import com.membermanage.app.ui.theme.SecondaryTeal
 import com.membermanage.app.util.Formatters
+import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
@@ -124,6 +125,7 @@ fun AiAssistantScreen(
     var showConfigSheet by remember { mutableStateOf(false) }
     var editingSegmentTarget by remember { mutableStateOf<Pair<String, AiBillDraft>?>(null) }
     var pickingMemberTarget by remember { mutableStateOf<Pair<String, AiBillDraft>?>(null) }
+    var pickingDateTarget by remember { mutableStateOf<Pair<String, AiBillDraft>?>(null) }
     var editingWalkInNameTarget by remember { mutableStateOf<Pair<String, AiBillDraft>?>(null) }
     var editingAmountTarget by remember { mutableStateOf<Pair<String, AiBillDraft>?>(null) }
     var previewTraceDraft by remember { mutableStateOf<AiBillDraft?>(null) }
@@ -290,6 +292,7 @@ fun AiAssistantScreen(
                                 onConfirmAll = { onConfirmAllDrafts(msg.id) },
                                 onEditSegments = { draft -> editingSegmentTarget = msg.id to draft },
                                 onPickMember = { draft -> pickingMemberTarget = msg.id to draft },
+                                onPickDate = { draft -> pickingDateTarget = msg.id to draft },
                                 onEditWalkInName = { draft -> editingWalkInNameTarget = msg.id to draft },
                                 onToggleWalkIn = { draft ->
                                     val nextConfirmed = if (!draft.isCustomerConfirmed) {
@@ -395,6 +398,20 @@ fun AiAssistantScreen(
                 )
             },
             onDismiss = { pickingMemberTarget = null }
+        )
+    }
+
+    pickingDateTarget?.let { (msgId, targetDraft) ->
+        SimpleDatePickerDialog(
+            initialDate = targetDraft.effectiveBillDate,
+            onDismiss = { pickingDateTarget = null },
+            onConfirm = { pickedDate ->
+                onUpdateDraft(
+                    msgId,
+                    AiDraftCalculator.shiftDraftToDate(targetDraft, pickedDate, billingConfigs)
+                )
+                pickingDateTarget = null
+            }
         )
     }
 
@@ -560,6 +577,7 @@ private fun AiAssistantBubbleGroup(
     onConfirmAll: () -> Unit,
     onEditSegments: (AiBillDraft) -> Unit,
     onPickMember: (AiBillDraft) -> Unit,
+    onPickDate: (AiBillDraft) -> Unit,
     onEditWalkInName: (AiBillDraft) -> Unit,
     onToggleWalkIn: (AiBillDraft) -> Unit,
     onToggleAddon: (AiBillDraft, String) -> Unit,
@@ -619,6 +637,7 @@ private fun AiAssistantBubbleGroup(
                 onDismiss = { onDismissDraft(draft) },
                 onEditSegments = { onEditSegments(draft) },
                 onPickMember = { onPickMember(draft) },
+                onPickDate = { onPickDate(draft) },
                 onEditWalkInName = { onEditWalkInName(draft) },
                 onToggleWalkIn = { onToggleWalkIn(draft) },
                 onToggleAddon = { addonName -> onToggleAddon(draft, addonName) },
@@ -722,6 +741,7 @@ private fun AiBillDraftCard(
     onDismiss: () -> Unit,
     onEditSegments: () -> Unit,
     onPickMember: () -> Unit,
+    onPickDate: () -> Unit,
     onEditWalkInName: () -> Unit,
     onToggleWalkIn: () -> Unit,
     onToggleAddon: (String) -> Unit,
@@ -730,9 +750,12 @@ private fun AiBillDraftCard(
     onPreviewTrace: () -> Unit
 ) {
     val timeFmt = remember { DateTimeFormatter.ofPattern("HH:mm") }
+    val dateFmt = remember { DateTimeFormatter.ofPattern("MM-dd") }
     val isPending = draft.status == AiDraftStatus.PENDING_VERIFY
     val isConfirmed = draft.status == AiDraftStatus.CONFIRMED
     val hasMissing = isPending && draft.hasMissingFields
+
+    val softWarnTint = Color(0xFFB45309)
 
     // Keep rule & addon previews fresh even when displaying historical drafts hydrated from Room
     val displayDraft = remember(draft, billingConfigs) {
@@ -748,140 +771,113 @@ private fun AiBillDraftCard(
         AiDraftCalculator.resolveAvailableAddons(displayDraft.segments, billingConfigs)
     }
 
+    val billDate = displayDraft.effectiveBillDate
+    val today = remember { LocalDate.now() }
+    val dateBadgeLabel = when (billDate) {
+        today -> "今日"
+        today.minusDays(1) -> "昨日"
+        else -> billDate.format(dateFmt)
+    }
+    val showDatePrefix = billDate != today || displayDraft.segments.any { it.startTime.toLocalDate() != billDate || it.endTime.toLocalDate() != billDate }
+
     val borderColor = when (displayDraft.status) {
-        AiDraftStatus.CONFIRMED -> IncomeGreen.copy(alpha = 0.65f)
+        AiDraftStatus.CONFIRMED -> IncomeGreen.copy(alpha = 0.5f)
         AiDraftStatus.DISMISSED -> MaterialTheme.colorScheme.outlineVariant
-        AiDraftStatus.PENDING_VERIFY -> if (hasMissing || !displayDraft.isMatchedMember) {
-            ExpenseOrange.copy(alpha = 0.7f)
-        } else {
-            PrimaryBlue.copy(alpha = 0.45f)
-        }
+        AiDraftStatus.PENDING_VERIFY -> if (!hasMissing) PrimaryBlue.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outline
     }
 
+    // animateSize = false avoids jarring abrupt shrinking/jumping while checking off fields
     LedgerCard(
-        animateSize = true,
+        animateSize = false,
         borderColor = borderColor,
         containerColor = when (displayDraft.status) {
-            AiDraftStatus.CONFIRMED -> IncomeGreen.copy(alpha = 0.05f)
+            AiDraftStatus.CONFIRMED -> IncomeGreen.copy(alpha = 0.04f)
             AiDraftStatus.DISMISSED -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
             AiDraftStatus.PENDING_VERIFY -> MaterialTheme.colorScheme.surface
         }
     ) {
         Column(
-            modifier = Modifier
-                .padding(14.dp)
-                .animateContentSize(),
+            modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Card Header
+            // Card Header: Type + Date Picker Pill + Single Calm Status Badge
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                StatusPill(
-                    text = displayDraft.kind.label,
-                    containerColor = if (displayDraft.kind == AiDraftKind.RECHARGE) {
-                        IncomeGreen.copy(alpha = 0.14f)
-                    } else {
-                        ExpenseOrange.copy(alpha = 0.14f)
-                    },
-                    contentColor = if (displayDraft.kind == AiDraftKind.RECHARGE) IncomeGreen else ExpenseOrange
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    StatusPill(
+                        text = displayDraft.kind.label,
+                        containerColor = if (displayDraft.kind == AiDraftKind.RECHARGE) {
+                            IncomeGreen.copy(alpha = 0.14f)
+                        } else {
+                            ExpenseOrange.copy(alpha = 0.14f)
+                        },
+                        contentColor = if (displayDraft.kind == AiDraftKind.RECHARGE) IncomeGreen else ExpenseOrange
+                    )
+                    Surface(
+                        onClick = { if (isPending) onPickDate() },
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CalendarMonth,
+                                contentDescription = "账单日期",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = dateBadgeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
 
                 StatusPill(
                     text = when (displayDraft.status) {
-                        AiDraftStatus.PENDING_VERIFY -> if (hasMissing) "待补全 (${displayDraft.missingFields.size}项)" else "待核验"
+                        AiDraftStatus.PENDING_VERIFY -> if (hasMissing) "待确认 ${displayDraft.missingFields.size} 项" else "可入账"
                         AiDraftStatus.CONFIRMED -> "已入账 ✓"
                         AiDraftStatus.DISMISSED -> "已忽略"
                     },
                     containerColor = when (displayDraft.status) {
-                        AiDraftStatus.PENDING_VERIFY -> if (hasMissing) ExpenseOrange.copy(alpha = 0.14f) else PrimaryBlue.copy(alpha = 0.12f)
-                        AiDraftStatus.CONFIRMED -> IncomeGreen.copy(alpha = 0.16f)
+                        AiDraftStatus.PENDING_VERIFY -> if (hasMissing) softWarnTint.copy(alpha = 0.1f) else PrimaryBlue.copy(alpha = 0.12f)
+                        AiDraftStatus.CONFIRMED -> IncomeGreen.copy(alpha = 0.14f)
                         AiDraftStatus.DISMISSED -> MaterialTheme.colorScheme.surfaceVariant
                     },
                     contentColor = when (displayDraft.status) {
-                        AiDraftStatus.PENDING_VERIFY -> if (hasMissing) ExpenseOrange else PrimaryBlue
+                        AiDraftStatus.PENDING_VERIFY -> if (hasMissing) softWarnTint else PrimaryBlue
                         AiDraftStatus.CONFIRMED -> IncomeGreen
                         AiDraftStatus.DISMISSED -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
                 )
             }
 
-            if (hasMissing) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = ExpenseOrange.copy(alpha = 0.1f),
-                    border = BorderStroke(1.dp, ExpenseOrange.copy(alpha = 0.35f))
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "以下必填项还需确认或补全（点标签可快速填写）：",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = ExpenseOrange
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            displayDraft.missingFields.mapNotNull { AiMissingField.fromKey(it) }.forEach { field ->
-                                FilterChip(
-                                    selected = false,
-                                    onClick = {
-                                        when (field) {
-                                            AiMissingField.CUSTOMER -> onEditWalkInName()
-                                            AiMissingField.CUSTOMER_CONFIRM -> onPickMember()
-                                            AiMissingField.BILLING_CONFIG, AiMissingField.PLAY_TIME -> onEditSegments()
-                                            AiMissingField.RECHARGE_AMOUNT, AiMissingField.CONSUME_AMOUNT -> onEditAmount()
-                                            AiMissingField.PAYMENT_MODE -> onTogglePaymentMode(displayDraft.paymentMode)
-                                        }
-                                    },
-                                    label = {
-                                        Text(
-                                            text = "缺：${field.label}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = ExpenseOrange
-                                        )
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Customer Match Row — clear interactive affordance for switching or confirming walk-in
+            // Customer Row — calm neutral container, stable height while confirming in place
             val walkInConfirmed = !displayDraft.isMatchedMember && displayDraft.isCustomerConfirmed && displayDraft.createWalkInIfUnmatched
             Surface(
                 onClick = { if (isPending) onPickMember() },
                 shape = RoundedCornerShape(12.dp),
-                color = if (displayDraft.isMatchedMember) {
-                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                } else {
-                    ExpenseOrange.copy(alpha = 0.08f)
-                },
-                border = if (isPending) {
-                    BorderStroke(
-                        1.dp,
-                        if (displayDraft.isMatchedMember || walkInConfirmed) {
-                            PrimaryBlue.copy(alpha = 0.28f)
-                        } else {
-                            ExpenseOrange.copy(alpha = 0.45f)
-                        }
-                    )
-                } else null
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
+                border = if (isPending) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -894,9 +890,13 @@ private fun AiBillDraftCard(
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(
-                                imageVector = if (displayDraft.isMatchedMember || walkInConfirmed) Icons.Default.Person else Icons.Default.WarningAmber,
+                                imageVector = Icons.Default.Person,
                                 contentDescription = null,
-                                tint = if (displayDraft.isMatchedMember || walkInConfirmed) PrimaryBlue else ExpenseOrange,
+                                tint = if (displayDraft.isMatchedMember || walkInConfirmed) {
+                                    PrimaryBlue
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                                 modifier = Modifier.size(18.dp)
                             )
                             Column {
@@ -912,17 +912,17 @@ private fun AiBillDraftCard(
                                         displayDraft.isMatchedMember ->
                                             "已匹配成员 · 余额 ${Formatters.formatCents(displayDraft.memberBalanceCents)}"
                                         displayDraft.displayCustomerName.isBlank() ->
-                                            "请从成员中选择或输入临时客姓名"
+                                            "点右侧选人或输入新临时客"
                                         walkInConfirmed ->
                                             "已确认为新临时客 · 入账时自动建档"
                                         else ->
-                                            "会员库未找到「${displayDraft.displayCustomerName}」· 请确认新客或选人"
+                                            "库内未匹配 · 可点下方按临时客或选人"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (displayDraft.isMatchedMember || walkInConfirmed) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (!displayDraft.isMatchedMember && !walkInConfirmed) {
+                                        softWarnTint
                                     } else {
-                                        ExpenseOrange
+                                        MaterialTheme.colorScheme.onSurfaceVariant
                                     }
                                 )
                             }
@@ -932,8 +932,8 @@ private fun AiBillDraftCard(
                             Surface(
                                 onClick = onPickMember,
                                 shape = RoundedCornerShape(999.dp),
-                                color = PrimaryBlue.copy(alpha = 0.12f),
-                                border = BorderStroke(1.dp, PrimaryBlue.copy(alpha = 0.35f))
+                                color = PrimaryBlue.copy(alpha = 0.1f),
+                                border = BorderStroke(1.dp, PrimaryBlue.copy(alpha = 0.3f))
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -994,7 +994,7 @@ private fun AiBillDraftCard(
                                     },
                                     label = {
                                         Text(
-                                            text = if (walkInConfirmed) "已确认建为临时客" else "确认为新临时客",
+                                            text = if (walkInConfirmed) "已按新临时客" else "确认为新临时客",
                                             style = MaterialTheme.typography.labelSmall
                                         )
                                     }
@@ -1041,9 +1041,9 @@ private fun AiBillDraftCard(
 
                     if (hasOverlap) {
                         Text(
-                            text = "⚠ 检测到相邻时段有重叠，请点「编辑分段」修正起止时间",
+                            text = "相邻时段有重叠，请点「编辑分段」修正起止时间",
                             style = MaterialTheme.typography.labelSmall,
-                            color = ArrearsRed,
+                            color = softWarnTint,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -1058,19 +1058,28 @@ private fun AiBillDraftCard(
                                 text = if (gapMins > 0L) {
                                     "  ↳ 中间间隔 ${Formatters.formatDuration(gapMins.toInt())}（不计费）"
                                 } else {
-                                    "  ⚠ 与段$idx 重叠 ${Formatters.formatDuration((-gapMins).toInt())}"
+                                    "  ↳ 与段$idx 重叠 ${Formatters.formatDuration((-gapMins).toInt())}"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (gapMins > 0L) SecondaryTeal else ArrearsRed
+                                color = if (gapMins > 0L) SecondaryTeal else softWarnTint
                             )
                         }
 
+                        val segTimeText = if (seg.isTimeConfirmed) {
+                            val sPrefix = if (showDatePrefix) "${seg.startTime.format(dateFmt)} " else ""
+                            val ePrefix = if (seg.endTime.toLocalDate() != seg.startTime.toLocalDate()) {
+                                "${seg.endTime.format(dateFmt)} "
+                            } else ""
+                            "$sPrefix${seg.startTime.format(timeFmt)}-${ePrefix}${seg.endTime.format(timeFmt)}"
+                        } else {
+                            "设置时间"
+                        }
+
                         Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                            onClick = { if (isPending) onEditSegments() },
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f),
                             shape = RoundedCornerShape(10.dp),
-                            border = if (!seg.isTimeConfirmed || !seg.isConfigConfirmed) {
-                                BorderStroke(1.dp, ExpenseOrange.copy(alpha = 0.45f))
-                            } else null
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                         ) {
                             Column(
                                 modifier = Modifier
@@ -1095,23 +1104,19 @@ private fun AiBillDraftCard(
                                             fontWeight = FontWeight.Bold
                                         )
                                         Text(
-                                            text = if (seg.isTimeConfirmed) {
-                                                "${seg.startTime.format(timeFmt)}-${seg.endTime.format(timeFmt)}"
-                                            } else {
-                                                "时间待确认"
-                                            },
+                                            text = segTimeText,
                                             style = MaterialTheme.typography.bodySmall,
                                             fontWeight = FontWeight.Medium,
-                                            color = if (seg.isTimeConfirmed) MaterialTheme.colorScheme.onSurface else ExpenseOrange
+                                            color = if (seg.isTimeConfirmed) MaterialTheme.colorScheme.onSurface else PrimaryBlue
                                         )
                                         StatusPill(
-                                            text = seg.configName,
+                                            text = if (seg.isConfigConfirmed) seg.configName else "选方案",
                                             containerColor = if (seg.isConfigConfirmed) {
                                                 SecondaryTeal.copy(alpha = 0.14f)
                                             } else {
-                                                ExpenseOrange.copy(alpha = 0.14f)
+                                                PrimaryBlue.copy(alpha = 0.12f)
                                             },
-                                            contentColor = if (seg.isConfigConfirmed) SecondaryTeal else ExpenseOrange
+                                            contentColor = if (seg.isConfigConfirmed) SecondaryTeal else PrimaryBlue
                                         )
                                     }
                                     Text(
@@ -1249,27 +1254,56 @@ private fun AiBillDraftCard(
                 )
             }
 
-            // Payment mode & Final Amount
-            if (displayDraft.kind != AiDraftKind.RECHARGE && isPending) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (!displayDraft.isPaymentModeConfirmed) {
-                        Text(
-                            text = "请确认结算方式（点击下方选项确认）",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ExpenseOrange,
-                            fontWeight = FontWeight.Medium
+            // Payment mode row (static single-line header — ZERO vertical jump when clicked)
+            if (displayDraft.kind != AiDraftKind.RECHARGE) {
+                if (isPending) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "结算方式",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = if (displayDraft.isPaymentModeConfirmed) {
+                                    "已确认 · ${if (displayDraft.paymentMode == PaymentMode.DIRECT_PAY) "当场现结" else "扣余额"}"
+                                } else {
+                                    "请点选确认"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = if (displayDraft.isPaymentModeConfirmed) SecondaryTeal else softWarnTint
+                            )
+                        }
+                        SegmentedPillBar(
+                            options = listOf("扣余额", "当场现结"),
+                            selectedIndex = if (displayDraft.paymentMode == PaymentMode.DIRECT_PAY) 1 else 0,
+                            onSelect = { idx ->
+                                onTogglePaymentMode(if (idx == 1) PaymentMode.DIRECT_PAY else PaymentMode.BALANCE)
+                            }
                         )
                     }
-                    SegmentedPillBar(
-                        options = listOf("扣余额", "当场现结"),
-                        selectedIndex = if (displayDraft.paymentMode == PaymentMode.DIRECT_PAY) 1 else 0,
-                        onSelect = { idx ->
-                            onTogglePaymentMode(if (idx == 1) PaymentMode.DIRECT_PAY else PaymentMode.BALANCE)
-                        },
-                        border = if (!displayDraft.isPaymentModeConfirmed) {
-                            BorderStroke(1.dp, ExpenseOrange.copy(alpha = 0.65f))
-                        } else null
-                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "结算方式",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        StatusPill(
+                            text = if (displayDraft.paymentMode == PaymentMode.DIRECT_PAY) "当场现结" else "扣余额",
+                            containerColor = SecondaryTeal.copy(alpha = 0.14f),
+                            contentColor = SecondaryTeal
+                        )
+                    }
                 }
             }
 
@@ -1300,7 +1334,7 @@ private fun AiBillDraftCard(
                         },
                         fontWeight = FontWeight.Bold,
                         color = when {
-                            !displayDraft.isAmountConfirmed -> ExpenseOrange
+                            !displayDraft.isAmountConfirmed -> softWarnTint
                             displayDraft.kind == AiDraftKind.RECHARGE -> IncomeGreen
                             else -> ExpenseOrange
                         }

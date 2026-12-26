@@ -153,6 +153,11 @@ object AiMockEngine {
             }
         }
 
+        // Optional date adjustment in follow-up
+        if (analysis.hasExplicitDate) {
+            updated = AiDraftCalculator.shiftDraftToDate(updated, analysis.detectedDate, billingConfigs)
+        }
+
         // 2. Payment mode slot
         if (signals.hasExplicitPaymentMode) {
             updated = updated.copy(
@@ -164,11 +169,12 @@ object AiMockEngine {
         // 3. Kind-specific slots
         when (updated.kind) {
             AiDraftKind.RECHARGE -> {
-                val cleanNormalized = giftRegex.replace(analysis.normalizedText, " ")
+                val moneySearch = AiTextNormalizer.stripDateTokensForMoneySearch(analysis.normalizedText)
+                val cleanNormalized = giftRegex.replace(moneySearch, " ")
                 val yuan = amountRegex.findAll(cleanNormalized).mapNotNull { it.groupValues[1].toDoubleOrNull() }.firstOrNull { it > 0 }
-                    ?: if (Regex("""^\s*\d+(?:\.\d{1,2})?\s*$""").matches(analysis.normalizedText)) analysis.normalizedText.trim().toDoubleOrNull() else null
-                val giftYuan = giftRegex.find(analysis.normalizedText)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
-                if ((signals.hasAmountSignal || Regex("""^\s*\d+(?:\.\d{1,2})?\s*$""").matches(analysis.normalizedText)) && yuan != null && yuan > 0) {
+                    ?: if (Regex("""^\s*\d+(?:\.\d{1,2})?\s*$""").matches(moneySearch)) moneySearch.trim().toDoubleOrNull() else null
+                val giftYuan = giftRegex.find(moneySearch)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
+                if ((signals.hasAmountSignal || Regex("""^\s*\d+(?:\.\d{1,2})?\s*$""").matches(moneySearch)) && yuan != null && yuan > 0) {
                     val cents = (yuan * 100).toLong()
                     val gCents = (giftYuan * 100).toLong()
                     updated = updated.copy(
@@ -181,9 +187,10 @@ object AiMockEngine {
             }
 
             AiDraftKind.MANUAL_CONSUME -> {
-                val yuan = amountRegex.findAll(analysis.normalizedText).mapNotNull { it.groupValues[1].toDoubleOrNull() }.lastOrNull { it > 0 }
-                    ?: if (Regex("""^\s*\d+(?:\.\d{1,2})?\s*$""").matches(analysis.normalizedText)) analysis.normalizedText.trim().toDoubleOrNull() else null
-                if ((signals.hasAmountSignal || Regex("""^\s*\d+(?:\.\d{1,2})?\s*$""").matches(analysis.normalizedText)) && yuan != null && yuan > 0) {
+                val moneySearch = AiTextNormalizer.stripDateTokensForMoneySearch(analysis.normalizedText)
+                val yuan = amountRegex.findAll(moneySearch).mapNotNull { it.groupValues[1].toDoubleOrNull() }.lastOrNull { it > 0 }
+                    ?: if (Regex("""^\s*\d+(?:\.\d{1,2})?\s*$""").matches(moneySearch)) moneySearch.trim().toDoubleOrNull() else null
+                if ((signals.hasAmountSignal || Regex("""^\s*\d+(?:\.\d{1,2})?\s*$""").matches(moneySearch)) && yuan != null && yuan > 0) {
                     val cents = (yuan * 100).toLong()
                     updated = updated.copy(
                         calculatedAmountCents = cents,
@@ -362,14 +369,17 @@ object AiMockEngine {
         val paymentMode = detectPaymentMode(clause, fullText, matchedMember)
         val fullAnalysis = if (clause == fullText) analysis else AiTextNormalizer.analyze(fullText, members, billingConfigs, now)
         val isPaymentModeConfirmed = analysis.hasExplicitPaymentMode || fullAnalysis.hasExplicitPaymentMode
+        val resolvedDate = if (analysis.hasExplicitDate) analysis.detectedDate else fullAnalysis.detectedDate
+        val draftOccurredAt = LocalDateTime.of(resolvedDate, now.toLocalTime())
 
         // 1. Recharge intent
         if (normalized.contains("充值") || (normalized.contains("充") && Regex("""充\s*\d""").containsMatchIn(normalized))) {
-            val cleanClause = giftRegex.replace(normalized, " ")
+            val moneySearch = AiTextNormalizer.stripDateTokensForMoneySearch(normalized)
+            val cleanClause = giftRegex.replace(moneySearch, " ")
             val rechargeYuan = amountRegex.findAll(cleanClause)
                 .mapNotNull { it.groupValues[1].toDoubleOrNull() }
                 .firstOrNull { it > 0 }
-            val giftYuan = giftRegex.find(normalized)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
+            val giftYuan = giftRegex.find(moneySearch)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
             val amountCents = if (rechargeYuan != null) (rechargeYuan * 100).toLong() else 0L
             val giftCents = (giftYuan * 100).toLong()
 
@@ -389,7 +399,8 @@ object AiMockEngine {
                 sourceSnippet = clause,
                 isCustomerConfirmed = isCustomerConfirmed,
                 isPaymentModeConfirmed = true,
-                isAmountConfirmed = rechargeYuan != null && amountCents > 0L
+                isAmountConfirmed = rechargeYuan != null && amountCents > 0L,
+                occurredAt = draftOccurredAt
             )
             return AiDraftValidator.revalidateDraft(draft)
         }
@@ -407,7 +418,8 @@ object AiMockEngine {
             normalized.contains("玩")
 
         if (!hasPlayHint && (normalized.contains("买") || normalized.contains("水") || normalized.contains("饮料") || normalized.contains("消费") || normalized.contains("花"))) {
-            val yuan = amountRegex.findAll(normalized)
+            val moneySearch = AiTextNormalizer.stripDateTokensForMoneySearch(normalized)
+            val yuan = amountRegex.findAll(moneySearch)
                 .mapNotNull { it.groupValues[1].toDoubleOrNull() }
                 .lastOrNull { it > 0 }
             val cents = if (yuan != null) (yuan * 100).toLong() else 0L
@@ -426,7 +438,8 @@ object AiMockEngine {
                 sourceSnippet = clause,
                 isCustomerConfirmed = isCustomerConfirmed,
                 isPaymentModeConfirmed = isPaymentModeConfirmed,
-                isAmountConfirmed = yuan != null && cents > 0L
+                isAmountConfirmed = yuan != null && cents > 0L,
+                occurredAt = draftOccurredAt
             )
             return AiDraftValidator.revalidateDraft(draft)
         }
@@ -436,7 +449,19 @@ object AiMockEngine {
         }
 
         // 3. Play consume intent (supports exact timestamps with gaps AND multi-segment cross-mode)
-        val segments = parsePlaySegments(analysis, billingConfigs, now)
+        val effectiveAnalysis = if (analysis.hasExplicitDate || !fullAnalysis.hasExplicitDate) {
+            analysis
+        } else {
+            val spansShifted = analysis.timeSpans.map { span ->
+                val dayDelta = java.time.temporal.ChronoUnit.DAYS.between(span.startTime.toLocalDate(), resolvedDate)
+                span.copy(
+                    startTime = span.startTime.plusDays(dayDelta),
+                    endTime = span.endTime.plusDays(dayDelta)
+                )
+            }
+            analysis.copy(detectedDate = resolvedDate, hasExplicitDate = true, timeSpans = spansShifted)
+        }
+        val segments = parsePlaySegments(effectiveAnalysis, billingConfigs, draftOccurredAt)
         val segmentConfigs = segments.mapNotNull { seg -> billingConfigs.firstOrNull { it.config.id == seg.configId } }
         val defaultAddons = segmentConfigs
             .flatMap { it.addons }
@@ -463,7 +488,8 @@ object AiMockEngine {
             sourceSnippet = clause,
             isCustomerConfirmed = isCustomerConfirmed,
             isPaymentModeConfirmed = isPaymentModeConfirmed,
-            isAmountConfirmed = true
+            isAmountConfirmed = true,
+            occurredAt = segments.firstOrNull()?.startTime ?: draftOccurredAt
         )
         return AiDraftValidator.revalidateDraft(
             AiDraftCalculator.recalculatePlayDraft(baseDraft, billingConfigs)
@@ -575,9 +601,12 @@ object AiMockEngine {
 
     internal fun extractCustomerHint(rawClause: String, normalizedClause: String = rawClause): String {
         val boundaryLookahead = "(?=[今昨前上下晚中早凌半夜开玩买充花付收从在，,、\\s\\d]|$)"
-        val stopWords = setOf("今天", "今晚", "昨晚", "昨天", "凌晨", "下午", "晚上", "上午", "早上", "中午", "休闲", "竞技", "包场", "畅玩", "现结", "微信", "充值", "消费", "买水", "游玩")
+        val stopWords = setOf("今天", "今晚", "昨晚", "昨天", "前天", "大前天", "上周", "凌晨", "下午", "晚上", "上午", "早上", "中午", "休闲", "竞技", "包场", "畅玩", "现结", "微信", "充值", "消费", "买水", "游玩")
 
-        for (candidateText in listOf(normalizedClause, rawClause)) {
+        for (candidateText in listOf(
+            AiTextNormalizer.stripLeadingDatePhrases(normalizedClause),
+            AiTextNormalizer.stripLeadingDatePhrases(rawClause)
+        )) {
             val prefixedMatch = Regex("""(?:客户|会员|散客|新客|客人|顾客|朋友)\s*([\u4e00-\u9fa5A-Za-z0-9]{1,8}?)$boundaryLookahead""")
                 .find(candidateText)
             if (prefixedMatch != null) {

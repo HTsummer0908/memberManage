@@ -8,6 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDate
 import java.time.LocalDateTime
 
 class AiTextNormalizerTest {
@@ -82,5 +83,28 @@ class AiTextNormalizerTest {
         )
         assertTrue("凌晨空调" in analysis.negatedAddonNames)
         assertFalse(analysis.hasExplicitPaymentMode)
+    }
+
+    @Test
+    fun `extracts historical calendar and relative dates accurately without amount false positives`() {
+        val (mdDate, mdExplicit) = AiTextNormalizer.extractExplicitDate("12月20号小西晚上7点到9点", now)
+        assertTrue(mdExplicit)
+        assertEquals(LocalDate.of(2026, 12, 20), mdDate)
+
+        val (isoDate, isoExplicit) = AiTextNormalizer.extractExplicitDate("2026-12-15 李四充值200", now)
+        assertTrue(isoExplicit)
+        assertEquals(LocalDate.of(2026, 12, 15), isoDate)
+
+        val (relDate, relExplicit) = AiTextNormalizer.extractExplicitDate("三天前张三买水花16元", now)
+        assertTrue(relExplicit)
+        assertEquals(LocalDate.of(2026, 12, 24), relDate)
+
+        // Last Friday relative to Sunday 2026-12-27 -> Dec 18
+        val (wkDate, wkExplicit) = AiTextNormalizer.extractExplicitDate("上周五小西玩了两小时", now)
+        assertTrue(wkExplicit)
+        assertEquals(LocalDate.of(2026, 12, 18), wkDate)
+
+        val analysis = AiTextNormalizer.analyze("12月20号小西玩竞技", emptyList(), sampleConfigs(), now)
+        assertTrue(analysis.amountValuesYuan.isEmpty())
     }
 }

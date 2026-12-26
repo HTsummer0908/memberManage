@@ -6,6 +6,7 @@ import com.membermanage.app.data.local.entity.PaymentMode
 import com.membermanage.app.domain.billing.BillingCalculator
 import com.membermanage.app.domain.billing.BillingSegment
 import com.membermanage.app.domain.billing.PlaySegmentInput
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.temporal.ChronoUnit
 
@@ -116,11 +117,19 @@ data class AiBillDraft(
     val isPaymentModeConfirmed: Boolean = true,
     val isAmountConfirmed: Boolean = true,
     val missingFields: List<String> = emptyList(),
+    val occurredAt: LocalDateTime = LocalDateTime.now(),
     val confirmedTxId: Long? = null,
     val confirmedAtMillis: Long? = null
 ) {
     val totalPlayMinutes: Int
         get() = segments.sumOf { it.actualMinutes }
+
+    val effectiveBillDate: LocalDate
+        get() = if (kind == AiDraftKind.PLAY_CONSUME && segments.isNotEmpty()) {
+            segments.first().startTime.toLocalDate()
+        } else {
+            occurredAt.toLocalDate()
+        }
 
     val hasMissingFields: Boolean
         get() = missingFields.isNotEmpty()
@@ -263,6 +272,38 @@ object AiDraftCalculator {
             addonTotalCents = addonCents,
             calculatedAmountCents = newCalculated,
             finalAmountCents = newFinal
+        )
+    }
+
+    /**
+     * Shifts an AI bill draft to a user-selected calendar date (supports historical bookkeeping
+     * for Play segments, Recharges, and Manual Consumes, preserving multi-day offsets and clocks).
+     */
+    fun shiftDraftToDate(
+        draft: AiBillDraft,
+        targetDate: LocalDate,
+        billingConfigs: List<BillingConfigWithRules>
+    ): AiBillDraft {
+        val currentBaseDate = draft.effectiveBillDate
+        val dayDelta = ChronoUnit.DAYS.between(currentBaseDate, targetDate)
+        val shiftedOccurred = draft.occurredAt.withYear(targetDate.year)
+            .withMonth(targetDate.monthValue)
+            .withDayOfMonth(targetDate.dayOfMonth)
+
+        if (draft.kind != AiDraftKind.PLAY_CONSUME || draft.segments.isEmpty()) {
+            return draft.copy(occurredAt = shiftedOccurred)
+        }
+
+        val shiftedSegments = draft.segments.map { seg ->
+            seg.copy(
+                startTime = seg.startTime.plusDays(dayDelta),
+                endTime = seg.endTime.plusDays(dayDelta)
+            )
+        }
+        return recalculatePlayDraft(
+            draft = draft.copy(occurredAt = shiftedOccurred, segments = shiftedSegments),
+            billingConfigs = billingConfigs,
+            preserveCustomAmount = true
         )
     }
 
