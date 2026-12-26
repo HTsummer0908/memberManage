@@ -279,4 +279,57 @@ class BillingCalculatorTest {
         assertEquals(9700L, result.totalCents)
         assertEquals(3, result.segments.size)
     }
+
+    @Test
+    fun `calculateMultiSegment with rest gap triggers dawn price rules and time-ranged addon accurately`() {
+        val casualCfg = baseConfig(unitMinutes = 30, defaultPriceCents = 2000L).copy(id = 1L, name = "休闲模式")
+        val competitiveCfg = baseConfig(unitMinutes = 30, defaultPriceCents = 3000L).copy(id = 2L, name = "竞技模式")
+        val casualDawnRule = PriceRuleEntity(
+            id = 1L,
+            accountId = 1L,
+            configId = 1L,
+            label = "凌晨场",
+            startMinuteOfDay = 0,
+            endMinuteOfDay = 6 * 60,
+            hourlyPriceCents = 1500L
+        )
+        val compDawnRule = PriceRuleEntity(
+            id = 2L,
+            accountId = 1L,
+            configId = 2L,
+            label = "凌晨场",
+            startMinuteOfDay = 0,
+            endMinuteOfDay = 6 * 60,
+            hourlyPriceCents = 2500L
+        )
+        val dawnAddon = BillingAddonEntity(
+            id = 10L,
+            accountId = 1L,
+            configId = 1L,
+            name = "凌晨空调",
+            extraHourlyPriceCents = 400L,
+            hasTimeRange = true,
+            startMinuteOfDay = 0,
+            endMinuteOfDay = 6 * 60
+        )
+
+        val seg1Start = LocalDateTime.of(2026, 12, 27, 2, 11)
+        val seg1End = LocalDateTime.of(2026, 12, 27, 3, 4) // 53m -> billed 60m @ 25元 = 2500
+        val seg2Start = LocalDateTime.of(2026, 12, 27, 3, 17)
+        val seg2End = LocalDateTime.of(2026, 12, 27, 3, 24) // 7m -> billed 30m @ 15元 = 750
+
+        val result = BillingCalculator.calculateMultiSegment(
+            segments = listOf(
+                PlaySegmentInput(seg1Start, seg1End, competitiveCfg, listOf(compDawnRule)),
+                PlaySegmentInput(seg2Start, seg2End, casualCfg, listOf(casualDawnRule))
+            ),
+            selectedAddons = listOf(dawnAddon)
+        )
+
+        assertEquals(60, result.actualMinutes) // 53 + 7 (13m gap ignored!)
+        assertEquals(90, result.billedMinutes) // 60 + 30
+        assertEquals(3250L, result.baseTotalCents) // 2500 + 750
+        assertEquals(600L, result.addonTotalCents) // (60m + 30m) * 4元/h
+        assertEquals(3850L, result.totalCents)
+    }
 }

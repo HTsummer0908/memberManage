@@ -217,12 +217,16 @@ object BillingCalculator {
 
         val hasMultipleConfigs = validInputs.map { it.config.id to it.config.name }.distinct().size > 1
         val baseSegments = mutableListOf<BillingSegment>()
+        val effectiveWindows = mutableListOf<Triple<LocalDateTime, LocalDateTime, Int>>()
         var totalActualMinutes = 0
         var totalBilledMinutes = 0
         var baseTotalCents = 0L
 
         for (input in validInputs) {
             val res = calculate(input.start, input.end, input.config, input.rules, emptyList())
+            val segStart = input.start.truncatedTo(ChronoUnit.MINUTES)
+            val segEffectiveEnd = segStart.plusMinutes(res.billedMinutes.toLong())
+            effectiveWindows.add(Triple(segStart, segEffectiveEnd, res.billedMinutes))
             totalActualMinutes += res.actualMinutes
             totalBilledMinutes += res.billedMinutes
             baseTotalCents += res.baseTotalCents
@@ -232,14 +236,13 @@ object BillingCalculator {
             }
         }
 
-        val overallStart = validInputs.first().start.truncatedTo(ChronoUnit.MINUTES)
-        val overallEffectiveEnd = overallStart.plusMinutes(totalBilledMinutes.toLong())
+        val overallStart = effectiveWindows.first().first
+        val overallEffectiveEnd = effectiveWindows.last().second
         val isMultiDay = overallStart.toLocalDate() != overallEffectiveEnd.toLocalDate()
 
-        val (addonPreviews, addonSegments) = calculateAddonList(
-            start = overallStart,
-            effectiveEnd = overallEffectiveEnd,
-            billedMinutes = totalBilledMinutes,
+        val (addonPreviews, addonSegments) = calculateAddonListForWindows(
+            windows = effectiveWindows,
+            totalBilledMinutes = totalBilledMinutes,
             isMultiDay = isMultiDay,
             selectedAddons = selectedAddons
         )
@@ -254,6 +257,78 @@ object BillingCalculator {
             addonTotalCents = addonTotalCents,
             addonPreviews = addonPreviews
         )
+    }
+
+    private fun calculateAddonListForWindows(
+        windows: List<Triple<LocalDateTime, LocalDateTime, Int>>,
+        totalBilledMinutes: Int,
+        isMultiDay: Boolean,
+        selectedAddons: List<BillingAddonEntity>
+    ): Pair<List<AddonPreview>, List<BillingSegment>> {
+        if (windows.size <= 1) {
+            val (start, effectiveEnd, billed) = windows.first()
+            return calculateAddonList(start, effectiveEnd, billed, isMultiDay, selectedAddons)
+        }
+        val addonPreviews = mutableListOf<AddonPreview>()
+        val addonSegments = mutableListOf<BillingSegment>()
+
+        for (addon in selectedAddons) {
+            if (!addon.hasTimeRange) {
+                val amountCents = (totalBilledMinutes.toLong() * addon.extraHourlyPriceCents + 30L) / 60L
+                addonPreviews.add(
+                    AddonPreview(
+                        addonId = addon.id,
+                        name = addon.name,
+                        extraHourlyPriceCents = addon.extraHourlyPriceCents,
+                        matchedMinutes = totalBilledMinutes,
+                        amountCents = amountCents
+                    )
+                )
+                if (totalBilledMinutes > 0) {
+                    addonSegments.add(
+                        BillingSegment(
+                            label = "[附加] ${addon.name}",
+                            rangeText = "全程",
+                            minutes = totalBilledMinutes,
+                            hourlyPriceCents = addon.extraHourlyPriceCents,
+                            amountCents = amountCents,
+                            isAddon = true
+                        )
+                    )
+                }
+            } else {
+                var matchedMinutes = 0
+                val rangeParts = mutableListOf<String>()
+                for ((wStart, wEnd, wBilled) in windows) {
+                    val (winPreview, winSeg) = calculateAddonMatch(wStart, wEnd, wBilled, isMultiDay, addon)
+                    matchedMinutes += winPreview.matchedMinutes
+                    winSeg?.rangeText?.takeIf { it.isNotBlank() }?.let { rangeParts.add(it) }
+                }
+                val amountCents = (matchedMinutes.toLong() * addon.extraHourlyPriceCents + 30L) / 60L
+                addonPreviews.add(
+                    AddonPreview(
+                        addonId = addon.id,
+                        name = addon.name,
+                        extraHourlyPriceCents = addon.extraHourlyPriceCents,
+                        matchedMinutes = matchedMinutes,
+                        amountCents = amountCents
+                    )
+                )
+                if (matchedMinutes > 0) {
+                    addonSegments.add(
+                        BillingSegment(
+                            label = "[附加] ${addon.name}",
+                            rangeText = rangeParts.joinToString(", "),
+                            minutes = matchedMinutes,
+                            hourlyPriceCents = addon.extraHourlyPriceCents,
+                            amountCents = amountCents,
+                            isAddon = true
+                        )
+                    )
+                }
+            }
+        }
+        return addonPreviews to addonSegments
     }
 
     private fun calculateAddonList(

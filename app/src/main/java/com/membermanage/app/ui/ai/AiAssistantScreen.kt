@@ -78,6 +78,7 @@ import com.membermanage.app.data.local.entity.BillingConfigWithRules
 import com.membermanage.app.data.local.entity.MemberEntity
 import com.membermanage.app.data.local.entity.PaymentMode
 import com.membermanage.app.data.local.entity.TransactionWithMember
+import com.membermanage.app.domain.billing.BillingCalculator
 import com.membermanage.app.ui.components.LedgerCard
 import com.membermanage.app.ui.components.MemberSearchPickerSheet
 import com.membermanage.app.ui.components.SegmentedPillBar
@@ -90,6 +91,7 @@ import com.membermanage.app.ui.theme.PrimaryIndigo
 import com.membermanage.app.ui.theme.SecondaryTeal
 import com.membermanage.app.util.Formatters
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 
 private data class AiQuickPromptSample(
     val tag: String,
@@ -122,6 +124,7 @@ fun AiAssistantScreen(
     var showConfigSheet by remember { mutableStateOf(false) }
     var editingSegmentTarget by remember { mutableStateOf<Pair<String, AiBillDraft>?>(null) }
     var pickingMemberTarget by remember { mutableStateOf<Pair<String, AiBillDraft>?>(null) }
+    var editingWalkInNameTarget by remember { mutableStateOf<Pair<String, AiBillDraft>?>(null) }
     var editingAmountTarget by remember { mutableStateOf<Pair<String, AiBillDraft>?>(null) }
     var previewTraceDraft by remember { mutableStateOf<AiBillDraft?>(null) }
 
@@ -279,6 +282,7 @@ fun AiAssistantScreen(
                         } else {
                             AiAssistantBubbleGroup(
                                 message = msg,
+                                billingConfigs = billingConfigs,
                                 onConfirmDraft = { draft -> onConfirmDraft(msg.id, draft) },
                                 onDismissDraft = { draft ->
                                     onUpdateDraft(msg.id, draft.copy(status = AiDraftStatus.DISMISSED))
@@ -286,15 +290,33 @@ fun AiAssistantScreen(
                                 onConfirmAll = { onConfirmAllDrafts(msg.id) },
                                 onEditSegments = { draft -> editingSegmentTarget = msg.id to draft },
                                 onPickMember = { draft -> pickingMemberTarget = msg.id to draft },
+                                onEditWalkInName = { draft -> editingWalkInNameTarget = msg.id to draft },
                                 onToggleWalkIn = { draft ->
-                                    val nextCreate = !draft.createWalkInIfUnmatched
+                                    val nextConfirmed = if (!draft.isCustomerConfirmed) {
+                                        true
+                                    } else {
+                                        !draft.createWalkInIfUnmatched
+                                    }
                                     onUpdateDraft(
                                         msg.id,
                                         draft.copy(
-                                            createWalkInIfUnmatched = nextCreate,
-                                            isCustomerConfirmed = nextCreate || draft.isMatchedMember
+                                            createWalkInIfUnmatched = nextConfirmed,
+                                            isCustomerConfirmed = nextConfirmed || draft.isMatchedMember
                                         )
                                     )
+                                },
+                                onToggleAddon = { draft, addonName ->
+                                    val nextAddons = if (addonName in draft.selectedAddonNames) {
+                                        draft.selectedAddonNames - addonName
+                                    } else {
+                                        draft.selectedAddonNames + addonName
+                                    }
+                                    val recalculated = AiDraftCalculator.recalculatePlayDraft(
+                                        draft = draft.copy(selectedAddonNames = nextAddons),
+                                        billingConfigs = billingConfigs,
+                                        preserveCustomAmount = true
+                                    )
+                                    onUpdateDraft(msg.id, recalculated)
                                 },
                                 onTogglePaymentMode = { draft, mode ->
                                     onUpdateDraft(
@@ -373,6 +395,26 @@ fun AiAssistantScreen(
                 )
             },
             onDismiss = { pickingMemberTarget = null }
+        )
+    }
+
+    editingWalkInNameTarget?.let { (msgId, targetDraft) ->
+        AiWalkInNameDialog(
+            initialName = targetDraft.displayCustomerName,
+            onDismiss = { editingWalkInNameTarget = null },
+            onConfirmName = { cleanName ->
+                onUpdateDraft(
+                    msgId,
+                    targetDraft.copy(
+                        matchedMemberId = null,
+                        displayCustomerName = cleanName,
+                        isMatchedMember = false,
+                        memberBalanceCents = 0L,
+                        createWalkInIfUnmatched = true,
+                        isCustomerConfirmed = true
+                    )
+                )
+            }
         )
     }
 
@@ -512,12 +554,15 @@ private fun AiUserBubble(text: String) {
 @Composable
 private fun AiAssistantBubbleGroup(
     message: AiChatMessage,
+    billingConfigs: List<BillingConfigWithRules>,
     onConfirmDraft: (AiBillDraft) -> Unit,
     onDismissDraft: (AiBillDraft) -> Unit,
     onConfirmAll: () -> Unit,
     onEditSegments: (AiBillDraft) -> Unit,
     onPickMember: (AiBillDraft) -> Unit,
+    onEditWalkInName: (AiBillDraft) -> Unit,
     onToggleWalkIn: (AiBillDraft) -> Unit,
+    onToggleAddon: (AiBillDraft, String) -> Unit,
     onTogglePaymentMode: (AiBillDraft, String) -> Unit,
     onEditAmount: (AiBillDraft) -> Unit,
     onPreviewTrace: (AiBillDraft) -> Unit
@@ -569,11 +614,14 @@ private fun AiAssistantBubbleGroup(
         message.drafts.forEach { draft ->
             AiBillDraftCard(
                 draft = draft,
+                billingConfigs = billingConfigs,
                 onConfirm = { onConfirmDraft(draft) },
                 onDismiss = { onDismissDraft(draft) },
                 onEditSegments = { onEditSegments(draft) },
                 onPickMember = { onPickMember(draft) },
+                onEditWalkInName = { onEditWalkInName(draft) },
                 onToggleWalkIn = { onToggleWalkIn(draft) },
+                onToggleAddon = { addonName -> onToggleAddon(draft, addonName) },
                 onTogglePaymentMode = { mode -> onTogglePaymentMode(draft, mode) },
                 onEditAmount = { onEditAmount(draft) },
                 onPreviewTrace = { onPreviewTrace(draft) }
@@ -669,11 +717,14 @@ private fun AiQueryResultCard(card: AiQuerySummaryCard) {
 @Composable
 private fun AiBillDraftCard(
     draft: AiBillDraft,
+    billingConfigs: List<BillingConfigWithRules>,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
     onEditSegments: () -> Unit,
     onPickMember: () -> Unit,
+    onEditWalkInName: () -> Unit,
     onToggleWalkIn: () -> Unit,
+    onToggleAddon: (String) -> Unit,
     onTogglePaymentMode: (String) -> Unit,
     onEditAmount: () -> Unit,
     onPreviewTrace: () -> Unit
@@ -683,10 +734,24 @@ private fun AiBillDraftCard(
     val isConfirmed = draft.status == AiDraftStatus.CONFIRMED
     val hasMissing = isPending && draft.hasMissingFields
 
-    val borderColor = when (draft.status) {
+    // Keep rule & addon previews fresh even when displaying historical drafts hydrated from Room
+    val displayDraft = remember(draft, billingConfigs) {
+        if (draft.kind == AiDraftKind.PLAY_CONSUME && draft.segments.isNotEmpty() &&
+            (draft.segments.any { it.billingSegments.isEmpty() } || (draft.selectedAddonNames.isNotEmpty() && draft.addonSegments.isEmpty()))
+        ) {
+            AiDraftCalculator.recalculatePlayDraft(draft, billingConfigs, preserveCustomAmount = true)
+        } else {
+            draft
+        }
+    }
+    val availableAddons = remember(displayDraft.segments, billingConfigs) {
+        AiDraftCalculator.resolveAvailableAddons(displayDraft.segments, billingConfigs)
+    }
+
+    val borderColor = when (displayDraft.status) {
         AiDraftStatus.CONFIRMED -> IncomeGreen.copy(alpha = 0.65f)
         AiDraftStatus.DISMISSED -> MaterialTheme.colorScheme.outlineVariant
-        AiDraftStatus.PENDING_VERIFY -> if (hasMissing || !draft.isMatchedMember) {
+        AiDraftStatus.PENDING_VERIFY -> if (hasMissing || !displayDraft.isMatchedMember) {
             ExpenseOrange.copy(alpha = 0.7f)
         } else {
             PrimaryBlue.copy(alpha = 0.45f)
@@ -696,7 +761,7 @@ private fun AiBillDraftCard(
     LedgerCard(
         animateSize = true,
         borderColor = borderColor,
-        containerColor = when (draft.status) {
+        containerColor = when (displayDraft.status) {
             AiDraftStatus.CONFIRMED -> IncomeGreen.copy(alpha = 0.05f)
             AiDraftStatus.DISMISSED -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
             AiDraftStatus.PENDING_VERIFY -> MaterialTheme.colorScheme.surface
@@ -715,27 +780,27 @@ private fun AiBillDraftCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 StatusPill(
-                    text = draft.kind.label,
-                    containerColor = if (draft.kind == AiDraftKind.RECHARGE) {
+                    text = displayDraft.kind.label,
+                    containerColor = if (displayDraft.kind == AiDraftKind.RECHARGE) {
                         IncomeGreen.copy(alpha = 0.14f)
                     } else {
                         ExpenseOrange.copy(alpha = 0.14f)
                     },
-                    contentColor = if (draft.kind == AiDraftKind.RECHARGE) IncomeGreen else ExpenseOrange
+                    contentColor = if (displayDraft.kind == AiDraftKind.RECHARGE) IncomeGreen else ExpenseOrange
                 )
 
                 StatusPill(
-                    text = when (draft.status) {
-                        AiDraftStatus.PENDING_VERIFY -> if (hasMissing) "待补全 (${draft.missingFields.size}项)" else "待核验"
+                    text = when (displayDraft.status) {
+                        AiDraftStatus.PENDING_VERIFY -> if (hasMissing) "待补全 (${displayDraft.missingFields.size}项)" else "待核验"
                         AiDraftStatus.CONFIRMED -> "已入账 ✓"
                         AiDraftStatus.DISMISSED -> "已忽略"
                     },
-                    containerColor = when (draft.status) {
+                    containerColor = when (displayDraft.status) {
                         AiDraftStatus.PENDING_VERIFY -> if (hasMissing) ExpenseOrange.copy(alpha = 0.14f) else PrimaryBlue.copy(alpha = 0.12f)
                         AiDraftStatus.CONFIRMED -> IncomeGreen.copy(alpha = 0.16f)
                         AiDraftStatus.DISMISSED -> MaterialTheme.colorScheme.surfaceVariant
                     },
-                    contentColor = when (draft.status) {
+                    contentColor = when (displayDraft.status) {
                         AiDraftStatus.PENDING_VERIFY -> if (hasMissing) ExpenseOrange else PrimaryBlue
                         AiDraftStatus.CONFIRMED -> IncomeGreen
                         AiDraftStatus.DISMISSED -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -765,15 +830,16 @@ private fun AiBillDraftCard(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            draft.missingFields.mapNotNull { AiMissingField.fromKey(it) }.forEach { field ->
+                            displayDraft.missingFields.mapNotNull { AiMissingField.fromKey(it) }.forEach { field ->
                                 FilterChip(
                                     selected = false,
                                     onClick = {
                                         when (field) {
-                                            AiMissingField.CUSTOMER, AiMissingField.CUSTOMER_CONFIRM -> onPickMember()
+                                            AiMissingField.CUSTOMER -> onEditWalkInName()
+                                            AiMissingField.CUSTOMER_CONFIRM -> onPickMember()
                                             AiMissingField.BILLING_CONFIG, AiMissingField.PLAY_TIME -> onEditSegments()
                                             AiMissingField.RECHARGE_AMOUNT, AiMissingField.CONSUME_AMOUNT -> onEditAmount()
-                                            AiMissingField.PAYMENT_MODE -> onTogglePaymentMode(draft.paymentMode)
+                                            AiMissingField.PAYMENT_MODE -> onTogglePaymentMode(displayDraft.paymentMode)
                                         }
                                     },
                                     label = {
@@ -790,11 +856,12 @@ private fun AiBillDraftCard(
                 }
             }
 
-            // Customer Match Row — clear interactive affordance for switching or creating walk-in
+            // Customer Match Row — clear interactive affordance for switching or confirming walk-in
+            val walkInConfirmed = !displayDraft.isMatchedMember && displayDraft.isCustomerConfirmed && displayDraft.createWalkInIfUnmatched
             Surface(
                 onClick = { if (isPending) onPickMember() },
                 shape = RoundedCornerShape(12.dp),
-                color = if (draft.isMatchedMember) {
+                color = if (displayDraft.isMatchedMember) {
                     MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
                 } else {
                     ExpenseOrange.copy(alpha = 0.08f)
@@ -802,7 +869,11 @@ private fun AiBillDraftCard(
                 border = if (isPending) {
                     BorderStroke(
                         1.dp,
-                        if (draft.isMatchedMember) PrimaryBlue.copy(alpha = 0.28f) else ExpenseOrange.copy(alpha = 0.45f)
+                        if (displayDraft.isMatchedMember || walkInConfirmed) {
+                            PrimaryBlue.copy(alpha = 0.28f)
+                        } else {
+                            ExpenseOrange.copy(alpha = 0.45f)
+                        }
                     )
                 } else null
             ) {
@@ -823,29 +894,32 @@ private fun AiBillDraftCard(
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(
-                                imageVector = if (draft.isMatchedMember) Icons.Default.Person else Icons.Default.WarningAmber,
+                                imageVector = if (displayDraft.isMatchedMember || walkInConfirmed) Icons.Default.Person else Icons.Default.WarningAmber,
                                 contentDescription = null,
-                                tint = if (draft.isMatchedMember) PrimaryBlue else ExpenseOrange,
+                                tint = if (displayDraft.isMatchedMember || walkInConfirmed) PrimaryBlue else ExpenseOrange,
                                 modifier = Modifier.size(18.dp)
                             )
                             Column {
                                 Text(
-                                    text = draft.displayCustomerName,
+                                    text = displayDraft.displayCustomerName.ifBlank { "未命名客户" },
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = if (draft.isMatchedMember) {
-                                        "已匹配成员 · 余额 ${Formatters.formatCents(draft.memberBalanceCents)}"
-                                    } else if (draft.createWalkInIfUnmatched) {
-                                        "未匹配到会员 · 将自动建为临时客"
-                                    } else {
-                                        "未匹配到会员 · 请点击右侧选择成员"
+                                    text = when {
+                                        displayDraft.isMatchedMember ->
+                                            "已匹配成员 · 余额 ${Formatters.formatCents(displayDraft.memberBalanceCents)}"
+                                        displayDraft.displayCustomerName.isBlank() ->
+                                            "请从成员中选择或输入临时客姓名"
+                                        walkInConfirmed ->
+                                            "已确认为新临时客 · 入账时自动建档"
+                                        else ->
+                                            "会员库未找到「${displayDraft.displayCustomerName}」· 请确认新客或选人"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (draft.isMatchedMember) {
+                                    color = if (displayDraft.isMatchedMember || walkInConfirmed) {
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     } else {
                                         ExpenseOrange
@@ -873,7 +947,7 @@ private fun AiBillDraftCard(
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Text(
-                                        text = if (draft.isMatchedMember) "换人" else "选人",
+                                        text = if (displayDraft.isMatchedMember) "换人" else "选人",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = PrimaryBlue,
                                         fontWeight = FontWeight.SemiBold
@@ -889,36 +963,51 @@ private fun AiBillDraftCard(
                         }
                     }
 
-                    if (isPending && !draft.isMatchedMember) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
+                    if (isPending && !displayDraft.isMatchedMember) {
+                        FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            FilterChip(
-                                selected = draft.createWalkInIfUnmatched,
-                                onClick = onToggleWalkIn,
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.PersonAdd,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        text = "确认时自动建为临时客",
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                }
-                            )
+                            if (displayDraft.displayCustomerName.isBlank()) {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = onEditWalkInName,
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.PersonAdd,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = { Text("输入临时客姓名", style = MaterialTheme.typography.labelSmall) }
+                                )
+                            } else {
+                                FilterChip(
+                                    selected = walkInConfirmed,
+                                    onClick = onToggleWalkIn,
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (walkInConfirmed) Icons.Default.CheckCircle else Icons.Default.PersonAdd,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = if (walkInConfirmed) "已确认建为临时客" else "确认为新临时客",
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Play segments breakdown (including cross-mode multi-segment!)
-            if (draft.kind == AiDraftKind.PLAY_CONSUME && draft.segments.isNotEmpty()) {
+            // Play segments + triggered Time-Period Price Rule Breakdown + Inline Add-ons
+            if (displayDraft.kind == AiDraftKind.PLAY_CONSUME && displayDraft.segments.isNotEmpty()) {
+                val hasOverlap = AiDraftValidator.hasOverlappingSegments(displayDraft.segments)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -926,10 +1015,10 @@ private fun AiBillDraftCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (draft.segments.size > 1) {
-                                "交叉模式游玩 (${draft.segments.size}段 · 共${Formatters.formatDuration(draft.totalPlayMinutes)})"
+                            text = if (displayDraft.segments.size > 1) {
+                                "分段游玩 (${displayDraft.segments.size}段 · 实玩${Formatters.formatDuration(displayDraft.totalPlayMinutes)})"
                             } else {
-                                "游玩明细 (${Formatters.formatDuration(draft.totalPlayMinutes)})"
+                                "游玩明细 (实玩${Formatters.formatDuration(displayDraft.totalPlayMinutes)})"
                             },
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold
@@ -950,73 +1039,210 @@ private fun AiBillDraftCard(
                         }
                     }
 
-                    draft.segments.forEachIndexed { idx, seg ->
+                    if (hasOverlap) {
+                        Text(
+                            text = "⚠ 检测到相邻时段有重叠，请点「编辑分段」修正起止时间",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ArrearsRed,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    displayDraft.segments.forEachIndexed { idx, seg ->
+                        val prevSeg = displayDraft.segments.getOrNull(idx - 1)
+                        val gapMins = prevSeg?.let {
+                            ChronoUnit.MINUTES.between(it.endTime, seg.startTime)
+                        }
+                        if (gapMins != null && gapMins != 0L) {
+                            Text(
+                                text = if (gapMins > 0L) {
+                                    "  ↳ 中间间隔 ${Formatters.formatDuration(gapMins.toInt())}（不计费）"
+                                } else {
+                                    "  ⚠ 与段$idx 重叠 ${Formatters.formatDuration((-gapMins).toInt())}"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (gapMins > 0L) SecondaryTeal else ArrearsRed
+                            )
+                        }
+
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                            shape = RoundedCornerShape(10.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            border = if (!seg.isTimeConfirmed || !seg.isConfigConfirmed) {
+                                BorderStroke(1.dp, ExpenseOrange.copy(alpha = 0.45f))
+                            } else null
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(
+                                            text = "段${idx + 1}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = PrimaryBlue,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = if (seg.isTimeConfirmed) {
+                                                "${seg.startTime.format(timeFmt)}-${seg.endTime.format(timeFmt)}"
+                                            } else {
+                                                "时间待确认"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (seg.isTimeConfirmed) MaterialTheme.colorScheme.onSurface else ExpenseOrange
+                                        )
+                                        StatusPill(
+                                            text = seg.configName,
+                                            containerColor = if (seg.isConfigConfirmed) {
+                                                SecondaryTeal.copy(alpha = 0.14f)
+                                            } else {
+                                                ExpenseOrange.copy(alpha = 0.14f)
+                                            },
+                                            contentColor = if (seg.isConfigConfirmed) SecondaryTeal else ExpenseOrange
+                                        )
+                                    }
                                     Text(
-                                        text = "段${idx + 1}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = PrimaryBlue,
+                                        text = if (seg.isTimeConfirmed) Formatters.formatCents(seg.baseAmountCents) else "--",
+                                        style = MaterialTheme.typography.bodySmall,
                                         fontWeight = FontWeight.Bold
                                     )
-                                    Text(
-                                        text = "${seg.startTime.format(timeFmt)}-${seg.endTime.format(timeFmt)}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                    StatusPill(
-                                        text = seg.configName,
-                                        containerColor = SecondaryTeal.copy(alpha = 0.14f),
-                                        contentColor = SecondaryTeal
-                                    )
                                 }
-                                Text(
-                                    text = Formatters.formatCents(seg.baseAmountCents),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Bold
-                                )
+
+                                // Show exact unit rounding + triggered time-period rules (e.g., 凌晨场/晚场/默认时段)
+                                if (seg.isTimeConfirmed && seg.billingSegments.isNotEmpty()) {
+                                    if (seg.billedMinutes > 0 && seg.billedMinutes != seg.actualMinutes) {
+                                        Text(
+                                            text = "实玩 ${seg.actualMinutes} 分钟 → 计费取整 ${seg.billedMinutes} 分钟",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    seg.billingSegments.forEach { ruleSeg ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "· ${ruleSeg.label} ${ruleSeg.rangeText} (${ruleSeg.minutes}分 × ${Formatters.formatCents(ruleSeg.hourlyPriceCents)}/h)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Text(
+                                                text = Formatters.formatCents(ruleSeg.amountCents),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
 
-                    if (draft.selectedAddonNames.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                    // Inline Order Add-ons section (direct toggle + exact trigger breakdown)
+                    if (availableAddons.isNotEmpty() || displayDraft.selectedAddonNames.isNotEmpty()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f),
+                            shape = RoundedCornerShape(10.dp)
                         ) {
-                            Text(
-                                text = "整单附加：${draft.selectedAddonNames.joinToString("、")}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "+${Formatters.formatCents(draft.addonTotalCents)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = SecondaryTeal
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "整单附加项",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "+${Formatters.formatCents(displayDraft.addonTotalCents)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (displayDraft.addonTotalCents > 0L) SecondaryTeal else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                if (isPending && availableAddons.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        availableAddons.forEach { addon ->
+                                            val checked = addon.name in displayDraft.selectedAddonNames
+                                            val rangeTag = if (addon.hasTimeRange) {
+                                                " ${BillingCalculator.formatMinute(addon.startMinuteOfDay)}~${BillingCalculator.formatMinute(addon.endMinuteOfDay)}"
+                                            } else ""
+                                            FilterChip(
+                                                selected = checked,
+                                                onClick = { onToggleAddon(addon.name) },
+                                                label = {
+                                                    Text(
+                                                        text = "${addon.name}(+${Formatters.formatCents(addon.extraHourlyPriceCents)}/h$rangeTag)",
+                                                        style = MaterialTheme.typography.labelSmall
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                displayDraft.selectedAddonNames.forEach { addonName ->
+                                    val matchedSeg = displayDraft.addonSegments.firstOrNull {
+                                        it.label.removePrefix("[附加]").trim() == addonName
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = if (matchedSeg != null) {
+                                                "+ $addonName ${matchedSeg.rangeText} (${matchedSeg.minutes}分 × ${Formatters.formatCents(matchedSeg.hourlyPriceCents)}/h)"
+                                            } else {
+                                                "+ $addonName · 当前游玩时段未触发 (0分)"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (matchedSeg != null) SecondaryTeal else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = if (matchedSeg != null) "+${Formatters.formatCents(matchedSeg.amountCents)}" else "¥0.00",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (matchedSeg != null) SecondaryTeal else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            if (draft.kind == AiDraftKind.RECHARGE && draft.giftCents > 0) {
+            if (displayDraft.kind == AiDraftKind.RECHARGE && displayDraft.giftCents > 0) {
                 Text(
-                    text = "充值赠送：+${Formatters.formatCents(draft.giftCents)}（实际到账 ${Formatters.formatCents(draft.finalAmountCents + draft.giftCents)}）",
+                    text = "充值赠送：+${Formatters.formatCents(displayDraft.giftCents)}（实际到账 ${Formatters.formatCents(displayDraft.finalAmountCents + displayDraft.giftCents)}）",
                     style = MaterialTheme.typography.bodySmall,
                     color = IncomeGreen,
                     fontWeight = FontWeight.Medium
@@ -1024,9 +1250,9 @@ private fun AiBillDraftCard(
             }
 
             // Payment mode & Final Amount
-            if (draft.kind != AiDraftKind.RECHARGE && isPending) {
+            if (displayDraft.kind != AiDraftKind.RECHARGE && isPending) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (!draft.isPaymentModeConfirmed) {
+                    if (!displayDraft.isPaymentModeConfirmed) {
                         Text(
                             text = "请确认结算方式（点击下方选项确认）",
                             style = MaterialTheme.typography.labelSmall,
@@ -1036,11 +1262,11 @@ private fun AiBillDraftCard(
                     }
                     SegmentedPillBar(
                         options = listOf("扣余额", "当场现结"),
-                        selectedIndex = if (draft.paymentMode == PaymentMode.DIRECT_PAY) 1 else 0,
+                        selectedIndex = if (displayDraft.paymentMode == PaymentMode.DIRECT_PAY) 1 else 0,
                         onSelect = { idx ->
                             onTogglePaymentMode(if (idx == 1) PaymentMode.DIRECT_PAY else PaymentMode.BALANCE)
                         },
-                        border = if (!draft.isPaymentModeConfirmed) {
+                        border = if (!displayDraft.isPaymentModeConfirmed) {
                             BorderStroke(1.dp, ExpenseOrange.copy(alpha = 0.65f))
                         } else null
                     )
@@ -1053,7 +1279,7 @@ private fun AiBillDraftCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (draft.kind == AiDraftKind.RECHARGE) "实收充值金额" else "结算金额",
+                    text = if (displayDraft.kind == AiDraftKind.RECHARGE) "实收充值金额" else "结算金额",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1062,20 +1288,20 @@ private fun AiBillDraftCard(
                     modifier = if (isPending) Modifier.clickable(onClick = onEditAmount) else Modifier
                 ) {
                     Text(
-                        text = if (!draft.isAmountConfirmed && draft.finalAmountCents <= 0L) {
+                        text = if (!displayDraft.isAmountConfirmed && displayDraft.finalAmountCents <= 0L) {
                             "点击输入金额"
                         } else {
-                            Formatters.formatCents(draft.finalAmountCents)
+                            Formatters.formatCents(displayDraft.finalAmountCents)
                         },
-                        style = if (!draft.isAmountConfirmed && draft.finalAmountCents <= 0L) {
+                        style = if (!displayDraft.isAmountConfirmed && displayDraft.finalAmountCents <= 0L) {
                             MaterialTheme.typography.titleMedium
                         } else {
                             MaterialTheme.typography.titleLarge
                         },
                         fontWeight = FontWeight.Bold,
                         color = when {
-                            !draft.isAmountConfirmed -> ExpenseOrange
-                            draft.kind == AiDraftKind.RECHARGE -> IncomeGreen
+                            !displayDraft.isAmountConfirmed -> ExpenseOrange
+                            displayDraft.kind == AiDraftKind.RECHARGE -> IncomeGreen
                             else -> ExpenseOrange
                         }
                     )
@@ -1133,7 +1359,7 @@ private fun AiBillDraftCard(
                         color = IncomeGreen
                     )
                     TextButton(
-                        onClick = onPreviewTrace,
+                        onClick = { onPreviewTrace() },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                     ) {
                         Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(15.dp))

@@ -324,19 +324,24 @@ fun AiSegmentEditorSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val timeFmt = remember { DateTimeFormatter.ofPattern("HH:mm") }
 
-    var workingDraft by remember(draft) { mutableStateOf(draft) }
+    var workingDraft by remember(draft) {
+        mutableStateOf(AiDraftCalculator.recalculatePlayDraft(draft, billingConfigs, preserveCustomAmount = true))
+    }
     var pickingConfigSegIndex by remember { mutableIntStateOf(-1) }
-    var pickingStartTimeForFirst by remember { mutableStateOf(false) }
+    var pickingStartTimeSegIndex by remember { mutableIntStateOf(-1) }
+    var pickingEndTimeSegIndex by remember { mutableIntStateOf(-1) }
     var pickingDurationSegIndex by remember { mutableIntStateOf(-1) }
 
-    val allAddons = remember(billingConfigs) {
-        billingConfigs.flatMap { it.addons }.distinctBy { it.name }
+    val allAddons = remember(workingDraft.segments, billingConfigs) {
+        AiDraftCalculator.resolveAvailableAddons(workingDraft.segments, billingConfigs)
+    }
+    val hasOverlap = remember(workingDraft.segments) {
+        AiDraftValidator.hasOverlappingSegments(workingDraft.segments)
     }
 
     fun updateSegments(newSegments: List<AiPlaySegmentDraft>) {
-        val chained = AiDraftCalculator.chainContiguousSegments(newSegments)
         workingDraft = AiDraftCalculator.recalculatePlayDraft(
-            workingDraft.copy(segments = chained),
+            workingDraft.copy(segments = newSegments),
             billingConfigs
         )
     }
@@ -360,12 +365,12 @@ fun AiSegmentEditorSheet(
             ) {
                 Column {
                     Text(
-                        text = "编辑交叉游玩分段",
+                        text = "编辑游玩分段与附加项",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "时间段连续衔接，附加项按整单勾选",
+                        text = "各段可独立设起止时间，间隔休息不计费",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -378,13 +383,47 @@ fun AiSegmentEditorSheet(
                 )
             }
 
+            if (hasOverlap) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = ArrearsRed.copy(alpha = 0.1f),
+                    border = BorderStroke(1.dp, ArrearsRed.copy(alpha = 0.4f))
+                ) {
+                    Text(
+                        text = "相邻两段存在时间重叠（前段结束晚于后段开始），请调整起止时间或点「顺接上段」。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ArrearsRed,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 320.dp),
+                    .heightIn(max = 360.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 itemsIndexed(workingDraft.segments, key = { _, s -> s.id }) { idx, seg ->
+                    val prevSeg = workingDraft.segments.getOrNull(idx - 1)
+                    val gapMinutes = prevSeg?.let {
+                        ChronoUnit.MINUTES.between(it.endTime, seg.startTime)
+                    }
+                    if (gapMinutes != null && gapMinutes != 0L) {
+                        Text(
+                            text = if (gapMinutes > 0L) {
+                                "中间间隔 ${Formatters.formatDuration(gapMinutes.toInt())}（不计费）"
+                            } else {
+                                "⚠ 与第 $idx 段重叠 ${Formatters.formatDuration((-gapMinutes).toInt())}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (gapMinutes > 0L) SecondaryTeal else ArrearsRed,
+                            modifier = Modifier.padding(start = 6.dp)
+                        )
+                    }
+
                     LedgerCard(
                         containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
                     ) {
@@ -399,7 +438,8 @@ fun AiSegmentEditorSheet(
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f)
                                 ) {
                                     StatusPill(
                                         text = "第 ${idx + 1} 段",
@@ -411,10 +451,17 @@ fun AiSegmentEditorSheet(
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold
                                     )
+                                    val durText = if (seg.billedMinutes > 0 && seg.billedMinutes != seg.actualMinutes) {
+                                        "(实${seg.actualMinutes}分/计${seg.billedMinutes}分)"
+                                    } else {
+                                        "(${Formatters.formatDuration(seg.actualMinutes)})"
+                                    }
                                     Text(
-                                        text = "(${Formatters.formatDuration(seg.actualMinutes)})",
+                                        text = durText,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -445,52 +492,88 @@ fun AiSegmentEditorSheet(
                                 }
                             }
 
+                            if (seg.billingSegments.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    seg.billingSegments.forEach { ruleSeg ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "• ${ruleSeg.label} ${ruleSeg.rangeText} (${ruleSeg.minutes}分×${Formatters.formatCents(ruleSeg.hourlyPriceCents)}/h)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Text(
+                                                text = Formatters.formatCents(ruleSeg.amountCents),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 OutlinedButton(
                                     onClick = { pickingConfigSegIndex = idx },
                                     shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.weight(1.2f)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Tune,
                                         contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Spacer(modifier = Modifier.width(3.dp))
                                     Text(
                                         text = seg.configName,
+                                        style = MaterialTheme.typography.labelSmall,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                if (idx == 0) {
-                                    OutlinedButton(
-                                        onClick = { pickingStartTimeForFirst = true },
-                                        shape = RoundedCornerShape(10.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Schedule,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("改起时")
-                                    }
+                                OutlinedButton(
+                                    onClick = { pickingStartTimeSegIndex = idx },
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text("起时", style = MaterialTheme.typography.labelSmall)
+                                }
+                                OutlinedButton(
+                                    onClick = { pickingEndTimeSegIndex = idx },
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text("止时", style = MaterialTheme.typography.labelSmall)
                                 }
                                 OutlinedButton(
                                     onClick = { pickingDurationSegIndex = idx },
                                     shape = RoundedCornerShape(10.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.AccessTime,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                                    Text("时长", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+
+                            if (prevSeg != null && seg.startTime != prevSeg.endTime) {
+                                TextButton(
+                                    onClick = {
+                                        val dur = ChronoUnit.MINUTES.between(seg.startTime, seg.endTime).toInt().coerceAtLeast(1)
+                                        val updated = workingDraft.segments.toMutableList()
+                                        updated[idx] = seg.copy(
+                                            startTime = prevSeg.endTime,
+                                            endTime = prevSeg.endTime.plusMinutes(dur.toLong()),
+                                            isTimeConfirmed = true
+                                        )
+                                        updateSegments(updated)
+                                    }
+                                ) {
+                                    Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(14.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("改时长")
+                                    Text("改为顺接上段终点 (${prevSeg.endTime.format(timeFmt)})", style = MaterialTheme.typography.labelSmall)
                                 }
                             }
                         }
@@ -528,7 +611,7 @@ fun AiSegmentEditorSheet(
             if (allAddons.isNotEmpty()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Text(
-                    text = "整单附加项（${Formatters.formatCents(workingDraft.addonTotalCents)}）",
+                    text = "整单附加项（已加 ${Formatters.formatCents(workingDraft.addonTotalCents)}）",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -538,6 +621,9 @@ fun AiSegmentEditorSheet(
                 ) {
                     allAddons.forEach { addon ->
                         val checked = addon.name in workingDraft.selectedAddonNames
+                        val rangeHint = if (addon.hasTimeRange) {
+                            " · ${com.membermanage.app.domain.billing.BillingCalculator.formatMinute(addon.startMinuteOfDay)}~${com.membermanage.app.domain.billing.BillingCalculator.formatMinute(addon.endMinuteOfDay)}"
+                        } else ""
                         FilterChip(
                             selected = checked,
                             onClick = {
@@ -552,7 +638,7 @@ fun AiSegmentEditorSheet(
                                 )
                             },
                             label = {
-                                Text("${addon.name} (+${Formatters.formatCents(addon.extraHourlyPriceCents)}/h)")
+                                Text("${addon.name} (+${Formatters.formatCents(addon.extraHourlyPriceCents)}/h$rangeHint)")
                             }
                         )
                     }
@@ -582,6 +668,7 @@ fun AiSegmentEditorSheet(
                         )
                         onDismiss()
                     },
+                    enabled = !hasOverlap && workingDraft.segments.all { it.endTime.isAfter(it.startTime) },
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f)
                 ) {
@@ -609,32 +696,57 @@ fun AiSegmentEditorSheet(
         )
     }
 
-    if (pickingStartTimeForFirst && workingDraft.segments.isNotEmpty()) {
-        val first = workingDraft.segments.first()
-        val firstDuration = ChronoUnit.MINUTES.between(first.startTime, first.endTime)
-            .toInt()
-            .coerceAtLeast(30)
+    if (pickingStartTimeSegIndex >= 0 && pickingStartTimeSegIndex < workingDraft.segments.size) {
+        val seg = workingDraft.segments[pickingStartTimeSegIndex]
+        val prevDuration = ChronoUnit.MINUTES.between(seg.startTime, seg.endTime).toInt().coerceAtLeast(1)
         ClockTimePickerDialog(
-            initialTime = first.startTime.toLocalTime(),
-            title = "修改第 1 段开始时间",
-            onDismiss = { pickingStartTimeForFirst = false },
+            initialTime = seg.startTime.toLocalTime(),
+            title = "修改第 ${pickingStartTimeSegIndex + 1} 段开始时间",
+            onDismiss = { pickingStartTimeSegIndex = -1 },
             onConfirm = { newTime ->
-                val newStart = first.startTime.toLocalDate().atTime(newTime)
+                var newStart = seg.startTime.toLocalDate().atTime(newTime)
+                var newEnd = seg.endTime
+                // Respect user-adjusted endTime unless invalid relative to newStart
+                if (!newEnd.isAfter(newStart)) {
+                    newEnd = newStart.plusMinutes(prevDuration.toLong())
+                }
                 val updated = workingDraft.segments.toMutableList()
-                updated[0] = first.copy(
+                updated[pickingStartTimeSegIndex] = seg.copy(
                     startTime = newStart,
-                    endTime = newStart.plusMinutes(firstDuration.toLong()),
+                    endTime = newEnd,
                     isTimeConfirmed = true
                 )
                 updateSegments(updated)
-                pickingStartTimeForFirst = false
+                pickingStartTimeSegIndex = -1
+            }
+        )
+    }
+
+    if (pickingEndTimeSegIndex >= 0 && pickingEndTimeSegIndex < workingDraft.segments.size) {
+        val seg = workingDraft.segments[pickingEndTimeSegIndex]
+        ClockTimePickerDialog(
+            initialTime = seg.endTime.toLocalTime(),
+            title = "修改第 ${pickingEndTimeSegIndex + 1} 段结束时间",
+            onDismiss = { pickingEndTimeSegIndex = -1 },
+            onConfirm = { newTime ->
+                var newEnd = seg.startTime.toLocalDate().atTime(newTime)
+                if (!newEnd.isAfter(seg.startTime)) {
+                    newEnd = newEnd.plusDays(1)
+                }
+                val updated = workingDraft.segments.toMutableList()
+                updated[pickingEndTimeSegIndex] = seg.copy(
+                    endTime = newEnd,
+                    isTimeConfirmed = true
+                )
+                updateSegments(updated)
+                pickingEndTimeSegIndex = -1
             }
         )
     }
 
     if (pickingDurationSegIndex >= 0 && pickingDurationSegIndex < workingDraft.segments.size) {
         val seg = workingDraft.segments[pickingDurationSegIndex]
-        val mins = ChronoUnit.MINUTES.between(seg.startTime, seg.endTime).toInt().coerceAtLeast(30)
+        val mins = ChronoUnit.MINUTES.between(seg.startTime, seg.endTime).toInt().coerceAtLeast(1)
         DurationWheelPickerDialog(
             initialHours = mins / 60,
             initialMinutes = mins % 60,
@@ -653,6 +765,48 @@ fun AiSegmentEditorSheet(
             }
         )
     }
+}
+
+@Composable
+fun AiWalkInNameDialog(
+    initialName: String,
+    onDismiss: () -> Unit,
+    onConfirmName: (String) -> Unit
+) {
+    var nameInput by remember(initialName) { mutableStateOf(initialName) }
+    val trimmed = nameInput.trim()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("输入新临时客名称", fontWeight = FontWeight.Bold) },
+        text = {
+            OutlinedTextField(
+                value = nameInput,
+                onValueChange = { nameInput = it },
+                label = { Text("客户名称 / 昵称") },
+                placeholder = { Text("如：小西、散客小王") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (trimmed.isNotEmpty()) {
+                        onConfirmName(trimmed)
+                        onDismiss()
+                    }
+                },
+                enabled = trimmed.isNotEmpty()
+            ) {
+                Text("确认新建")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
 }
 
 @Composable

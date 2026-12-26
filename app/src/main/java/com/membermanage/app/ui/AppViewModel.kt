@@ -1048,7 +1048,10 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
 
     fun confirmAiDraft(messageId: String, draft: AiBillDraft) {
         val accountId = requireAccountId() ?: return
-        val audited = AiDraftValidator.revalidateDraft(draft)
+        val normalizedDraft = if (draft.kind == AiDraftKind.PLAY_CONSUME && draft.segments.isNotEmpty()) {
+            AiDraftCalculator.recalculatePlayDraft(draft, billingConfigs.value, preserveCustomAmount = true)
+        } else draft
+        val audited = AiDraftValidator.revalidateDraft(normalizedDraft)
         if (audited.status != AiDraftStatus.PENDING_VERIFY) return
         if (audited.hasMissingFields) {
             val firstMissing = AiMissingField.fromKey(audited.missingFields.first())?.label ?: "关键字段"
@@ -1087,7 +1090,11 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
             var failMessage: String? = null
             val updatedList = msg.drafts.toMutableList()
             for (idx in updatedList.indices) {
-                val d = AiDraftValidator.revalidateDraft(updatedList[idx])
+                val baseDraft = updatedList[idx]
+                val recalculated = if (baseDraft.kind == AiDraftKind.PLAY_CONSUME && baseDraft.segments.isNotEmpty()) {
+                    AiDraftCalculator.recalculatePlayDraft(baseDraft, billingConfigs.value, preserveCustomAmount = true)
+                } else baseDraft
+                val d = AiDraftValidator.revalidateDraft(recalculated)
                 if (d.status != AiDraftStatus.PENDING_VERIFY || d.hasMissingFields) continue
                 persistSingleAiDraft(accountId, d)
                     .onSuccess { txId ->

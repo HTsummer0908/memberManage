@@ -1,9 +1,11 @@
 package com.membermanage.app.ui.ai
 
+import com.membermanage.app.data.local.entity.BillingAddonEntity
 import com.membermanage.app.data.local.entity.BillingConfigWithRules
 import com.membermanage.app.data.local.entity.PaymentMode
 import com.membermanage.app.domain.billing.BillingCalculator
 import com.membermanage.app.domain.billing.BillingSegment
+import com.membermanage.app.domain.billing.PlaySegmentInput
 import java.time.LocalDateTime
 import java.time.temporal.ChronoUnit
 
@@ -102,6 +104,7 @@ data class AiBillDraft(
     val paymentMode: String = PaymentMode.BALANCE,
     val segments: List<AiPlaySegmentDraft> = emptyList(),
     val selectedAddonNames: List<String> = emptyList(),
+    val addonSegments: List<BillingSegment> = emptyList(),
     val addonTotalCents: Long = 0L,
     val giftCents: Long = 0L,
     val calculatedAmountCents: Long,
@@ -160,7 +163,25 @@ data class AiChatMessage(
 object AiDraftCalculator {
 
     /**
-     * Recalculates every contiguous play segment and order-level add-ons using the real [BillingCalculator].
+     * Resolves distinct available add-on definitions, prioritizing configs used in [segments].
+     */
+    fun resolveAvailableAddons(
+        segments: List<AiPlaySegmentDraft>,
+        billingConfigs: List<BillingConfigWithRules>
+    ): List<BillingAddonEntity> {
+        val activeConfigIds = segments.mapNotNull { it.configId }.toSet()
+        val activeAddons = billingConfigs
+            .filter { it.config.id in activeConfigIds }
+            .flatMap { it.addons }
+        val otherAddons = billingConfigs
+            .filter { it.config.id !in activeConfigIds }
+            .flatMap { it.addons }
+        return (activeAddons + otherAddons).distinctBy { it.name }
+    }
+
+    /**
+     * Recalculates every play segment and order-level add-ons via the single source of truth
+     * [BillingCalculator.calculateMultiSegment], preserving explicit segment timestamps and breaks.
      */
     fun recalculatePlayDraft(
         draft: AiBillDraft,
@@ -170,13 +191,13 @@ object AiDraftCalculator {
         if (draft.kind != AiDraftKind.PLAY_CONSUME || draft.segments.isEmpty()) return draft
 
         val previousTotal = draft.calculatedAmountCents
-        val recalculatedSegments = draft.segments.map { seg ->
+        val segmentPairs = draft.segments.map { seg ->
             val matchedCfg = billingConfigs.firstOrNull { it.config.id == seg.configId }
                 ?: billingConfigs.firstOrNull { it.config.name == seg.configName }
                 ?: billingConfigs.firstOrNull { it.config.isDefault }
                 ?: billingConfigs.firstOrNull()
 
-            if (matchedCfg != null) {
+            if (matchedCfg != null && seg.endTime.isAfter(seg.startTime)) {
                 val res = BillingCalculator.calculate(
                     rawStart = seg.startTime,
                     rawEnd = seg.endTime,
@@ -184,7 +205,7 @@ object AiDraftCalculator {
                     rules = matchedCfg.rules,
                     selectedAddons = emptyList()
                 )
-                seg.copy(
+                val updatedSeg = seg.copy(
                     configId = matchedCfg.config.id,
                     configName = matchedCfg.config.name,
                     actualMinutes = res.actualMinutes,
@@ -192,43 +213,43 @@ object AiDraftCalculator {
                     baseAmountCents = res.baseTotalCents,
                     billingSegments = res.segments
                 )
+                updatedSeg to PlaySegmentInput(
+                    start = seg.startTime,
+                    end = seg.endTime,
+                    config = matchedCfg.config,
+                    rules = matchedCfg.rules
+                )
             } else {
                 val mins = ChronoUnit.MINUTES.between(seg.startTime, seg.endTime).toInt().coerceAtLeast(0)
-                val fallbackCents = ((mins + 29) / 30) * 1000L
-                seg.copy(
+                val updatedSeg = seg.copy(
+                    configId = matchedCfg?.config?.id ?: seg.configId,
+                    configName = matchedCfg?.config?.name ?: seg.configName,
                     actualMinutes = mins,
-                    billedMinutes = mins,
-                    baseAmountCents = fallbackCents,
+                    billedMinutes = 0,
+                    baseAmountCents = 0L,
                     billingSegments = emptyList()
                 )
+                updatedSeg to null
             }
         }
 
-        // Order-level add-ons are computed across the overall play duration using distinct add-on definitions
-        val allAvailableAddons = billingConfigs
-            .flatMap { it.addons }
-            .distinctBy { it.name }
-        val selectedAddons = allAvailableAddons.filter { it.name in draft.selectedAddonNames }
-        val overallStart = recalculatedSegments.first().startTime
-        val overallEnd = recalculatedSegments.last().endTime
-        val overallMinutes = recalculatedSegments.sumOf { it.billedMinutes }
-        val primaryConfig = billingConfigs.firstOrNull { it.config.id == recalculatedSegments.first().configId }
-            ?: billingConfigs.firstOrNull()
+        val recalculatedSegments = segmentPairs.map { it.first }
+        val validInputs = segmentPairs.mapNotNull { it.second }
+        val allAvailableAddons = resolveAvailableAddons(recalculatedSegments, billingConfigs)
+        val validAddonNames = draft.selectedAddonNames.filter { name ->
+            allAvailableAddons.any { it.name == name }
+        }.distinct()
+        val selectedAddonEntities = allAvailableAddons.filter { it.name in validAddonNames }
 
-        val addonCents = if (primaryConfig != null && selectedAddons.isNotEmpty() && overallMinutes > 0) {
-            selectedAddons.sumOf { addon ->
-                BillingCalculator.previewAddonForRange(
-                    rawStart = overallStart,
-                    rawEnd = overallEnd,
-                    config = primaryConfig.config,
-                    addon = addon
-                ).amountCents
-            }
+        val multiResult = if (validInputs.isNotEmpty()) {
+            BillingCalculator.calculateMultiSegment(validInputs, selectedAddonEntities)
         } else {
-            draft.selectedAddonNames.size * 500L
+            null
         }
 
-        val newCalculated = recalculatedSegments.sumOf { it.baseAmountCents } + addonCents
+        val addonSegs = multiResult?.segments?.filter { it.isAddon }.orEmpty()
+        val addonCents = multiResult?.addonTotalCents ?: 0L
+        val newCalculated = multiResult?.totalCents ?: 0L
         val newFinal = if (preserveCustomAmount && draft.finalAmountCents != previousTotal) {
             draft.finalAmountCents
         } else {
@@ -237,6 +258,8 @@ object AiDraftCalculator {
 
         return draft.copy(
             segments = recalculatedSegments,
+            selectedAddonNames = validAddonNames,
+            addonSegments = addonSegs,
             addonTotalCents = addonCents,
             calculatedAmountCents = newCalculated,
             finalAmountCents = newFinal
@@ -244,7 +267,9 @@ object AiDraftCalculator {
     }
 
     /**
-     * Keeps contiguous segment timing consistent whenever a segment's duration or boundary changes.
+     * Links sequential segments end-to-start ONLY when segments have no explicit start clock
+     * or when the user explicitly requests contiguous chaining in the editor. Preserves exact
+     * segment durations (down to 1 minute, never clamps short sessions to 30 minutes).
      */
     fun chainContiguousSegments(segments: List<AiPlaySegmentDraft>): List<AiPlaySegmentDraft> {
         if (segments.size <= 1) return segments
@@ -256,7 +281,7 @@ object AiDraftCalculator {
                 val prevEnd = result[idx - 1].endTime
                 val durationMinutes = ChronoUnit.MINUTES.between(seg.startTime, seg.endTime)
                     .toInt()
-                    .coerceAtLeast(30)
+                    .coerceAtLeast(1)
                 result.add(
                     seg.copy(
                         startTime = prevEnd,

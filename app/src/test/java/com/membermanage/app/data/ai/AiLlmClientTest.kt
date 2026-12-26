@@ -6,18 +6,29 @@ import com.membermanage.app.data.local.entity.BillingConfigWithRules
 import com.membermanage.app.data.local.entity.CustomerType
 import com.membermanage.app.data.local.entity.MemberEntity
 import com.membermanage.app.data.local.entity.PaymentMode
+import com.membermanage.app.data.local.entity.PriceRuleEntity
 import com.membermanage.app.data.local.entity.TransactionEntity
 import com.membermanage.app.data.local.entity.TransactionType
 import com.membermanage.app.data.local.entity.TransactionWithMember
 import com.membermanage.app.ui.ai.AiDraftKind
 import com.membermanage.app.ui.ai.AiMissingField
+import com.membermanage.app.ui.ai.AiProviderConfig
+import com.membermanage.app.ui.ai.AiProviderPreset
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 
 class AiLlmClientTest {
 
@@ -194,5 +205,107 @@ class AiLlmClientTest {
         assertNotNull(msg.queryCard)
         assertTrue(msg.queryCard!!.metrics.any { it.label.contains("张三") && it.value == "¥150.00" })
         assertTrue(msg.queryCard!!.metrics.any { it.label == "实际现金流入" && it.value == "¥25.00" })
+    }
+
+    @Test
+    fun `closed-loop repair pass corrects distorted segment timestamps using regex audit and triggers dawn billing rules`() = runBlocking {
+        val casualCfg = BillingConfigEntity(10L, 1L, "休闲模式", 2000L, 30, true, 0L)
+        val competitiveCfg = BillingConfigEntity(20L, 1L, "竞技模式", 3000L, 30, false, 0L)
+        val casualDawnRule = PriceRuleEntity(1L, 1L, 10L, "凌晨场", 0, 360, 1500L)
+        val compDawnRule = PriceRuleEntity(2L, 1L, 20L, "凌晨场", 0, 360, 2500L)
+        val configs = listOf(
+            BillingConfigWithRules(casualCfg, listOf(casualDawnRule), emptyList()),
+            BillingConfigWithRules(competitiveCfg, listOf(compDawnRule), emptyList())
+        )
+
+        val callCount = AtomicInteger(0)
+        val running = AtomicBoolean(true)
+        val serverSocket = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
+        val baseUrl = "http://127.0.0.1:${serverSocket.localPort}/v1"
+
+        val serverThread = thread(isDaemon = true) {
+            while (running.get()) {
+                val socket = runCatching { serverSocket.accept() }.getOrNull() ?: break
+                try {
+                    val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+                    var contentLength = 0
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                            contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                        }
+                    }
+                    if (contentLength > 0) {
+                        val buf = CharArray(contentLength)
+                        var read = 0
+                        while (read < contentLength) {
+                            val n = reader.read(buf, read, contentLength - read)
+                            if (n <= 0) break
+                            read += n
+                        }
+                    }
+
+                    val step = callCount.incrementAndGet()
+                    val assistantContent = when (step) {
+                        // Call 1 (Pass 1): Intentionally wrong chained/clamped timestamps 03:04~03:34
+                        1 -> """{"intent":"bookkeeping","reply":"","items":[{"kind":"PLAY_CONSUME","customerName":"小西","segments":[{"startTime":"2026-12-27 02:11","endTime":"2026-12-27 03:04","configName":"竞技模式","timeProvided":true,"configProvided":true},{"startTime":"2026-12-27 03:04","endTime":"2026-12-27 03:34","configName":"休闲模式","timeProvided":true,"configProvided":true}]}]}"""
+                        // Call 2 (Stage 4 Repair Pass): Corrected timestamps keeping break gap & 7-min duration
+                        2 -> """{"intent":"bookkeeping","reply":"","items":[{"kind":"PLAY_CONSUME","customerName":"小西","segments":[{"startTime":"2026-12-27 02:11","endTime":"2026-12-27 03:04","configName":"竞技模式","timeProvided":true,"configProvided":true},{"startTime":"2026-12-27 03:17","endTime":"2026-12-27 03:24","configName":"休闲模式","timeProvided":true,"configProvided":true}]}]}"""
+                        // Call 3 (Stage 5 Clarification Pass): Lists missing customer confirmation & payment mode
+                        else -> "已精准识别小西 02:11~03:04 竞技（凌晨场）与 03:17~03:24 休闲（凌晨场）。请确认是否建为临时客，以及扣余额或现结。"
+                    }
+                    val escaped = assistantContent.replace("\"", "\\\"")
+                    val jsonBody = """{"choices":[{"message":{"role":"assistant","content":"$escaped"}}]}""".toByteArray(Charsets.UTF_8)
+                    val out = socket.getOutputStream()
+                    out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${jsonBody.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                    out.write(jsonBody)
+                    out.flush()
+                } finally {
+                    runCatching { socket.close() }
+                }
+            }
+        }
+
+        try {
+            val cfg = AiProviderConfig(
+                preset = AiProviderPreset.CUSTOM,
+                baseUrl = baseUrl,
+                model = "mock-model",
+                apiKey = "sk-test"
+            )
+            val result = client.processWithLlm(
+                config = cfg,
+                userText = "客户小西凌晨2点11分开竞技，到3点04，3点17分到3点24休闲",
+                history = emptyList(),
+                members = sampleMembers(),
+                billingConfigs = configs,
+                transactions = emptyList(),
+                now = LocalDateTime.of(2026, 12, 27, 4, 0)
+            )
+
+            assertTrue(result.isSuccess)
+            assertEquals(3, callCount.get()) // Pass 1 -> Regex Audit Repair -> Missing-field Clarify
+            val msg = result.getOrThrow()
+            assertTrue(msg.text.contains("02:11~03:04"))
+            val draft = msg.drafts.single()
+            assertEquals(2, draft.segments.size)
+            assertEquals(LocalDateTime.of(2026, 12, 27, 2, 11), draft.segments[0].startTime)
+            assertEquals(LocalDateTime.of(2026, 12, 27, 3, 4), draft.segments[0].endTime)
+            assertEquals(2500L, draft.segments[0].baseAmountCents)
+            assertEquals("凌晨场", draft.segments[0].billingSegments.single().label)
+
+            assertEquals(LocalDateTime.of(2026, 12, 27, 3, 17), draft.segments[1].startTime)
+            assertEquals(LocalDateTime.of(2026, 12, 27, 3, 24), draft.segments[1].endTime)
+            assertEquals(7, draft.segments[1].actualMinutes)
+            assertEquals(750L, draft.segments[1].baseAmountCents)
+            assertEquals("凌晨场", draft.segments[1].billingSegments.single().label)
+            assertTrue(AiMissingField.CUSTOMER_CONFIRM.key in draft.missingFields)
+            assertTrue(AiMissingField.PAYMENT_MODE.key in draft.missingFields)
+        } finally {
+            running.set(false)
+            runCatching { serverSocket.close() }
+            runCatching { serverThread.join(1000) }
+        }
     }
 }

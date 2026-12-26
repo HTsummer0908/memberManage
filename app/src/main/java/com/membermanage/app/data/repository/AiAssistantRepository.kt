@@ -3,6 +3,7 @@ package com.membermanage.app.data.repository
 import com.membermanage.app.data.local.AppDatabase
 import com.membermanage.app.data.local.entity.AiChatMessageEntity
 import com.membermanage.app.data.local.entity.PaymentMode
+import com.membermanage.app.domain.billing.BillingSegment
 import com.membermanage.app.ui.ai.AiBillDraft
 import com.membermanage.app.ui.ai.AiChatMessage
 import com.membermanage.app.ui.ai.AiDraftKind
@@ -45,6 +46,7 @@ private data class StoredPlaySegmentDraft(
     val actualMinutes: Int = 0,
     val billedMinutes: Int = 0,
     val baseAmountCents: Long = 0L,
+    val billingSegments: List<BillingSegment> = emptyList(),
     val isTimeConfirmed: Boolean = true,
     val isConfigConfirmed: Boolean = true
 )
@@ -61,6 +63,7 @@ private data class StoredBillDraft(
     val paymentMode: String = PaymentMode.BALANCE,
     val segments: List<StoredPlaySegmentDraft> = emptyList(),
     val selectedAddonNames: List<String> = emptyList(),
+    val addonSegments: List<BillingSegment> = emptyList(),
     val addonTotalCents: Long = 0L,
     val giftCents: Long = 0L,
     val calculatedAmountCents: Long = 0L,
@@ -187,11 +190,13 @@ class AiAssistantRepository(private val db: AppDatabase) {
                     actualMinutes = seg.actualMinutes,
                     billedMinutes = seg.billedMinutes,
                     baseAmountCents = seg.baseAmountCents,
+                    billingSegments = seg.billingSegments,
                     isTimeConfirmed = seg.isTimeConfirmed,
                     isConfigConfirmed = seg.isConfigConfirmed
                 )
             },
             selectedAddonNames = selectedAddonNames,
+            addonSegments = addonSegments,
             addonTotalCents = addonTotalCents,
             giftCents = giftCents,
             calculatedAmountCents = calculatedAmountCents,
@@ -228,11 +233,13 @@ class AiAssistantRepository(private val db: AppDatabase) {
                     actualMinutes = seg.actualMinutes,
                     billedMinutes = seg.billedMinutes,
                     baseAmountCents = seg.baseAmountCents,
+                    billingSegments = seg.billingSegments,
                     isTimeConfirmed = seg.isTimeConfirmed,
                     isConfigConfirmed = seg.isConfigConfirmed
                 )
             },
             selectedAddonNames = selectedAddonNames,
+            addonSegments = addonSegments,
             addonTotalCents = addonTotalCents,
             giftCents = giftCents,
             calculatedAmountCents = calculatedAmountCents,
