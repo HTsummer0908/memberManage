@@ -59,6 +59,24 @@ enum class AiDraftKind(val label: String) {
     MANUAL_CONSUME("其他消费")
 }
 
+enum class AiMissingField(
+    val key: String,
+    val label: String,
+    val question: String
+) {
+    CUSTOMER("customer", "客户姓名", "这位客户叫什么名字？"),
+    CUSTOMER_CONFIRM("customer_confirm", "确认新客/选人", "会员库未找到此人，是新建临时客还是从已有会员中选择？"),
+    BILLING_CONFIG("billing_config", "计费模式", "使用的是哪种计费模式/方案？"),
+    PLAY_TIME("play_time", "游玩时间/时长", "游玩起止时间是几点到几点（或玩了多久）？"),
+    PAYMENT_MODE("payment_mode", "结算方式", "这笔是「扣会员余额」还是「当场现结」？"),
+    RECHARGE_AMOUNT("recharge_amount", "充值金额", "充值金额是多少元？"),
+    CONSUME_AMOUNT("consume_amount", "消费金额", "这笔消费金额是多少元？");
+
+    companion object {
+        fun fromKey(key: String): AiMissingField? = entries.firstOrNull { it.key == key }
+    }
+}
+
 data class AiPlaySegmentDraft(
     val id: String,
     val configId: Long?,
@@ -68,7 +86,9 @@ data class AiPlaySegmentDraft(
     val actualMinutes: Int,
     val billedMinutes: Int,
     val baseAmountCents: Long,
-    val billingSegments: List<BillingSegment> = emptyList()
+    val billingSegments: List<BillingSegment> = emptyList(),
+    val isTimeConfirmed: Boolean = true,
+    val isConfigConfirmed: Boolean = true
 )
 
 data class AiBillDraft(
@@ -89,11 +109,18 @@ data class AiBillDraft(
     val note: String = "",
     val sourceSnippet: String = "",
     val status: AiDraftStatus = AiDraftStatus.PENDING_VERIFY,
+    val isCustomerConfirmed: Boolean = true,
+    val isPaymentModeConfirmed: Boolean = true,
+    val isAmountConfirmed: Boolean = true,
+    val missingFields: List<String> = emptyList(),
     val confirmedTxId: Long? = null,
     val confirmedAtMillis: Long? = null
 ) {
     val totalPlayMinutes: Int
         get() = segments.sumOf { it.actualMinutes }
+
+    val hasMissingFields: Boolean
+        get() = missingFields.isNotEmpty()
 
     val combinedConfigTitle: String
         get() = when {

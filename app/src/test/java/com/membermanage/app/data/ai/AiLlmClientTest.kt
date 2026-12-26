@@ -10,6 +10,7 @@ import com.membermanage.app.data.local.entity.TransactionEntity
 import com.membermanage.app.data.local.entity.TransactionType
 import com.membermanage.app.data.local.entity.TransactionWithMember
 import com.membermanage.app.ui.ai.AiDraftKind
+import com.membermanage.app.ui.ai.AiMissingField
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -56,16 +57,19 @@ class AiLlmClientTest {
                   "kind": "PLAY_CONSUME",
                   "customerName": "张三",
                   "paymentMode": "DIRECT_PAY",
+                  "paymentModeProvided": true,
                   "addons": ["空调"],
                   "segments": [
-                    { "startTime": "2026-12-26 19:00", "endTime": "2026-12-26 20:00", "configName": "休闲模式" },
-                    { "startTime": "2026-12-26 20:00", "endTime": "2026-12-26 21:00", "configName": "竞技模式" }
+                    { "startTime": "2026-12-26 19:00", "endTime": "2026-12-26 20:00", "configName": "休闲模式", "timeProvided": true, "configProvided": true },
+                    { "startTime": "2026-12-26 20:00", "endTime": "2026-12-26 21:00", "configName": "竞技模式", "timeProvided": true, "configProvided": true }
                   ]
                 },
                 {
                   "kind": "RECHARGE",
                   "customerName": "新客小赵",
+                  "customerWalkInConfirmed": true,
                   "amountYuan": 200,
+                  "amountProvided": true,
                   "giftYuan": 20
                 }
               ]
@@ -99,6 +103,58 @@ class AiLlmClientTest {
         assertFalse(recharge.isMatchedMember)
         assertEquals(20000L, recharge.finalAmountCents)
         assertEquals(2000L, recharge.giftCents)
+        assertFalse(play.hasMissingFields)
+        assertFalse(recharge.hasMissingFields)
+    }
+
+    @Test
+    fun `regex auditor rejects hallucinated amount and time when raw user input omitted them`() {
+        val hallucinatedModelOutput = """
+            {
+              "intent": "bookkeeping",
+              "reply": "已记录",
+              "items": [
+                {
+                  "kind": "RECHARGE",
+                  "customerName": "张三",
+                  "amountYuan": 100.0,
+                  "amountProvided": true
+                },
+                {
+                  "kind": "PLAY_CONSUME",
+                  "customerName": "张三",
+                  "paymentMode": "BALANCE",
+                  "paymentModeProvided": true,
+                  "segments": [
+                    { "startTime": "2026-12-26 19:00", "endTime": "2026-12-26 21:00", "configName": "休闲模式", "timeProvided": true, "configProvided": true }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val structured = client.decodeStructuredReply(hallucinatedModelOutput)
+        val msg = client.convertStructuredReplyToChatMessage(
+            structured = structured,
+            rawUserText = "张三充个值，另外张三也玩了",
+            members = sampleMembers(),
+            billingConfigs = sampleConfigs(),
+            transactions = emptyList(),
+            now = LocalDateTime.of(2026, 12, 26, 22, 0),
+            zoneId = ZoneId.systemDefault()
+        )
+
+        assertEquals(2, msg.drafts.size)
+        val recharge = msg.drafts[0]
+        assertTrue(recharge.hasMissingFields)
+        assertTrue(AiMissingField.RECHARGE_AMOUNT.key in recharge.missingFields)
+        assertEquals(0L, recharge.finalAmountCents)
+
+        val play = msg.drafts[1]
+        assertTrue(play.hasMissingFields)
+        assertTrue(AiMissingField.PLAY_TIME.key in play.missingFields)
+        assertTrue(AiMissingField.BILLING_CONFIG.key in play.missingFields)
+        assertTrue(AiMissingField.PAYMENT_MODE.key in play.missingFields)
     }
 
     @Test

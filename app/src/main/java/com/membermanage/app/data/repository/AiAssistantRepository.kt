@@ -44,7 +44,9 @@ private data class StoredPlaySegmentDraft(
     val endMillis: Long,
     val actualMinutes: Int = 0,
     val billedMinutes: Int = 0,
-    val baseAmountCents: Long = 0L
+    val baseAmountCents: Long = 0L,
+    val isTimeConfirmed: Boolean = true,
+    val isConfigConfirmed: Boolean = true
 )
 
 @Serializable
@@ -66,6 +68,10 @@ private data class StoredBillDraft(
     val note: String = "",
     val sourceSnippet: String = "",
     val status: String = AiDraftStatus.PENDING_VERIFY.name,
+    val isCustomerConfirmed: Boolean = true,
+    val isPaymentModeConfirmed: Boolean = true,
+    val isAmountConfirmed: Boolean = true,
+    val missingFields: List<String> = emptyList(),
     val confirmedTxId: Long? = null,
     val confirmedAtMillis: Long? = null
 )
@@ -180,7 +186,9 @@ class AiAssistantRepository(private val db: AppDatabase) {
                     endMillis = seg.endTime.atZone(zone).toInstant().toEpochMilli(),
                     actualMinutes = seg.actualMinutes,
                     billedMinutes = seg.billedMinutes,
-                    baseAmountCents = seg.baseAmountCents
+                    baseAmountCents = seg.baseAmountCents,
+                    isTimeConfirmed = seg.isTimeConfirmed,
+                    isConfigConfirmed = seg.isConfigConfirmed
                 )
             },
             selectedAddonNames = selectedAddonNames,
@@ -191,6 +199,10 @@ class AiAssistantRepository(private val db: AppDatabase) {
             note = note,
             sourceSnippet = sourceSnippet,
             status = status.name,
+            isCustomerConfirmed = isCustomerConfirmed,
+            isPaymentModeConfirmed = isPaymentModeConfirmed,
+            isAmountConfirmed = isAmountConfirmed,
+            missingFields = missingFields,
             confirmedTxId = confirmedTxId,
             confirmedAtMillis = confirmedAtMillis
         )
@@ -215,7 +227,9 @@ class AiAssistantRepository(private val db: AppDatabase) {
                     endTime = LocalDateTime.ofInstant(Instant.ofEpochMilli(seg.endMillis), zone),
                     actualMinutes = seg.actualMinutes,
                     billedMinutes = seg.billedMinutes,
-                    baseAmountCents = seg.baseAmountCents
+                    baseAmountCents = seg.baseAmountCents,
+                    isTimeConfirmed = seg.isTimeConfirmed,
+                    isConfigConfirmed = seg.isConfigConfirmed
                 )
             },
             selectedAddonNames = selectedAddonNames,
@@ -226,6 +240,10 @@ class AiAssistantRepository(private val db: AppDatabase) {
             note = note,
             sourceSnippet = sourceSnippet,
             status = AiDraftStatus.entries.firstOrNull { it.name == status } ?: AiDraftStatus.PENDING_VERIFY,
+            isCustomerConfirmed = isCustomerConfirmed,
+            isPaymentModeConfirmed = isPaymentModeConfirmed,
+            isAmountConfirmed = isAmountConfirmed,
+            missingFields = missingFields,
             confirmedTxId = confirmedTxId,
             confirmedAtMillis = confirmedAtMillis
         )

@@ -572,7 +572,14 @@ fun AiSegmentEditorSheet(
                 }
                 Button(
                     onClick = {
-                        onApply(workingDraft)
+                        val confirmedSegs = workingDraft.segments.map {
+                            it.copy(isTimeConfirmed = true, isConfigConfirmed = true)
+                        }
+                        onApply(
+                            AiDraftValidator.revalidateDraft(
+                                workingDraft.copy(segments = confirmedSegs)
+                            )
+                        )
                         onDismiss()
                     },
                     shape = RoundedCornerShape(14.dp),
@@ -593,7 +600,8 @@ fun AiSegmentEditorSheet(
                 val updated = workingDraft.segments.toMutableList()
                 updated[pickingConfigSegIndex] = currentSeg.copy(
                     configId = chosen.config.id,
-                    configName = chosen.config.name
+                    configName = chosen.config.name,
+                    isConfigConfirmed = true
                 )
                 updateSegments(updated)
             },
@@ -615,7 +623,8 @@ fun AiSegmentEditorSheet(
                 val updated = workingDraft.segments.toMutableList()
                 updated[0] = first.copy(
                     startTime = newStart,
-                    endTime = newStart.plusMinutes(firstDuration.toLong())
+                    endTime = newStart.plusMinutes(firstDuration.toLong()),
+                    isTimeConfirmed = true
                 )
                 updateSegments(updated)
                 pickingStartTimeForFirst = false
@@ -636,7 +645,8 @@ fun AiSegmentEditorSheet(
                 val totalMins = (h * 60 + m).coerceAtLeast(1)
                 val updated = workingDraft.segments.toMutableList()
                 updated[pickingDurationSegIndex] = seg.copy(
-                    endTime = seg.startTime.plusMinutes(totalMins.toLong())
+                    endTime = seg.startTime.plusMinutes(totalMins.toLong()),
+                    isTimeConfirmed = true
                 )
                 updateSegments(updated)
                 pickingDurationSegIndex = -1

@@ -20,7 +20,9 @@ import com.membermanage.app.ui.ai.AiBillDraft
 import com.membermanage.app.ui.ai.AiChatMessage
 import com.membermanage.app.ui.ai.AiDraftKind
 import com.membermanage.app.ui.ai.AiDraftStatus
+import com.membermanage.app.ui.ai.AiDraftValidator
 import com.membermanage.app.ui.ai.AiMessageRole
+import com.membermanage.app.ui.ai.AiMissingField
 import com.membermanage.app.ui.ai.AiMockEngine
 import com.membermanage.app.ui.ai.AiProviderConfig
 import com.membermanage.app.util.Formatters
@@ -974,6 +976,13 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
                 val currentMembers = members.value
                 val currentConfigs = billingConfigs.value
                 val currentTxs = transactions.value
+                val latestPendingIncompleteMsg = historySnapshot.lastOrNull { msg ->
+                    msg.role == AiMessageRole.ASSISTANT &&
+                        msg.drafts.any { it.status == AiDraftStatus.PENDING_VERIFY && it.hasMissingFields }
+                }
+                val pendingIncompleteDrafts = latestPendingIncompleteMsg?.drafts
+                    ?.filter { it.status == AiDraftStatus.PENDING_VERIFY && it.hasMissingFields }
+                    .orEmpty()
 
                 val replyMsg = if (cfg.apiKey.isNotBlank()) {
                     container.aiLlmClient.processWithLlm(
@@ -982,13 +991,15 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
                         history = historySnapshot,
                         members = currentMembers,
                         billingConfigs = currentConfigs,
-                        transactions = currentTxs
+                        transactions = currentTxs,
+                        pendingIncompleteDrafts = pendingIncompleteDrafts
                     ).getOrElse { err ->
                         val fallback = AiMockEngine.processInput(
                             userText = trimmed,
                             members = currentMembers,
                             billingConfigs = currentConfigs,
-                            transactions = currentTxs
+                            transactions = currentTxs,
+                            pendingIncompleteDrafts = pendingIncompleteDrafts
                         )
                         fallback.copy(
                             text = "云端接口调用失败（${err.message ?: "网络异常"}），已使用本地规则解析：\n${fallback.text}"
@@ -999,7 +1010,23 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
                         userText = trimmed,
                         members = currentMembers,
                         billingConfigs = currentConfigs,
-                        transactions = currentTxs
+                        transactions = currentTxs,
+                        pendingIncompleteDrafts = pendingIncompleteDrafts
+                    )
+                }
+
+                // If the new reply produced drafts that superseded the previous incomplete draft(s),
+                // mark the superseded incomplete draft(s) as DISMISSED so only the updated card remains active.
+                if (latestPendingIncompleteMsg != null && replyMsg.drafts.isNotEmpty()) {
+                    val supersededDrafts = latestPendingIncompleteMsg.drafts.map { d ->
+                        if (d.status == AiDraftStatus.PENDING_VERIFY && d.hasMissingFields) {
+                            d.copy(status = AiDraftStatus.DISMISSED)
+                        } else d
+                    }
+                    container.aiAssistantRepository.updateMessageDrafts(
+                        accountId = accountId,
+                        messageId = latestPendingIncompleteMsg.id,
+                        drafts = supersededDrafts
                     )
                 }
                 container.aiAssistantRepository.appendMessage(accountId, replyMsg)
@@ -1012,7 +1039,8 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
     fun updateAiDraft(messageId: String, updatedDraft: AiBillDraft) {
         val accountId = requireAccountId() ?: return
         val msg = aiMessages.value.firstOrNull { it.id == messageId } ?: return
-        val updatedDrafts = msg.drafts.map { d -> if (d.id == updatedDraft.id) updatedDraft else d }
+        val revalidated = AiDraftValidator.revalidateDraft(updatedDraft)
+        val updatedDrafts = msg.drafts.map { d -> if (d.id == revalidated.id) revalidated else d }
         viewModelScope.launch {
             container.aiAssistantRepository.updateMessageDrafts(accountId, messageId, updatedDrafts)
         }
@@ -1020,15 +1048,17 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
 
     fun confirmAiDraft(messageId: String, draft: AiBillDraft) {
         val accountId = requireAccountId() ?: return
-        if (draft.status != AiDraftStatus.PENDING_VERIFY) return
-        if (!draft.isMatchedMember && !draft.createWalkInIfUnmatched) {
-            notifyUser("请先点击「选已有成员」匹配客户，或开启「自动建临时客」")
+        val audited = AiDraftValidator.revalidateDraft(draft)
+        if (audited.status != AiDraftStatus.PENDING_VERIFY) return
+        if (audited.hasMissingFields) {
+            val firstMissing = AiMissingField.fromKey(audited.missingFields.first())?.label ?: "关键字段"
+            notifyUser("请先补全必填项：$firstMissing")
             return
         }
         viewModelScope.launch {
-            val result = persistSingleAiDraft(accountId, draft)
+            val result = persistSingleAiDraft(accountId, audited)
             result.onSuccess { txId ->
-                val updatedDraft = draft.copy(
+                val updatedDraft = audited.copy(
                     status = AiDraftStatus.CONFIRMED,
                     confirmedTxId = txId,
                     confirmedAtMillis = System.currentTimeMillis()
@@ -1036,7 +1066,7 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
                 val msg = aiMessages.value.firstOrNull { it.id == messageId } ?: return@onSuccess
                 val updatedDrafts = msg.drafts.map { d -> if (d.id == updatedDraft.id) updatedDraft else d }
                 container.aiAssistantRepository.updateMessageDrafts(accountId, messageId, updatedDrafts)
-                _toastEvents.emit("已入账：${draft.displayCustomerName} ${Formatters.formatCents(draft.finalAmountCents)}")
+                _toastEvents.emit("已入账：${audited.displayCustomerName} ${Formatters.formatCents(audited.finalAmountCents)}")
             }.onFailure { err ->
                 _toastEvents.emit("入账失败：${err.message ?: "请检查明细"}")
             }
@@ -1046,20 +1076,19 @@ class WorkspaceViewModel(private val container: AppContainer) : ViewModel() {
     fun confirmAllAiDrafts(messageId: String) {
         val accountId = requireAccountId() ?: return
         val msg = aiMessages.value.firstOrNull { it.id == messageId } ?: return
-        val pending = msg.drafts.filter { it.status == AiDraftStatus.PENDING_VERIFY }
-        if (pending.isEmpty()) return
+        val pending = msg.drafts.filter { it.status == AiDraftStatus.PENDING_VERIFY && !it.hasMissingFields }
+        if (pending.isEmpty()) {
+            notifyUser("请先补全待确认卡片中的缺失必填项")
+            return
+        }
 
         viewModelScope.launch {
             var successCount = 0
             var failMessage: String? = null
             val updatedList = msg.drafts.toMutableList()
             for (idx in updatedList.indices) {
-                val d = updatedList[idx]
-                if (d.status != AiDraftStatus.PENDING_VERIFY) continue
-                if (!d.isMatchedMember && !d.createWalkInIfUnmatched) {
-                    failMessage = "「${d.displayCustomerName}」未匹配客户，已跳过"
-                    continue
-                }
+                val d = AiDraftValidator.revalidateDraft(updatedList[idx])
+                if (d.status != AiDraftStatus.PENDING_VERIFY || d.hasMissingFields) continue
                 persistSingleAiDraft(accountId, d)
                     .onSuccess { txId ->
                         updatedList[idx] = d.copy(

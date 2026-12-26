@@ -13,15 +13,16 @@ import java.time.ZoneId
 import java.util.UUID
 
 /**
- * Local mock parser for the UI interactive prototype.
- * Uses real active-account members, billing configs, add-ons, and summary stats so the owner can
- * experience realistic multi-bill extraction, cross-mode play segments, and local ledger queries.
+ * Local deterministic/regex parser & multi-turn slot-filling fallback.
+ * Never fabricates silent defaults for missing required fields; every draft passes through
+ * [AiDraftValidator] to surface exact missing fields for user confirmation.
  */
 object AiMockEngine {
 
     private val timeRangeRegex = Regex("""(\d{1,2})[:：点时](\d{0,2})(分|半)?\s*[到至\-~—]\s*(\d{1,2})[:：点时](\d{0,2})(分|半)?""")
     private val durationHoursRegex = Regex("""(\d+(?:\.\d+)?)\s*(?:个?小时|h|H)""")
     private val durationHalfHourRegex = Regex("""(\d+)\s*个半小时""")
+    private val durationMinutesRegex = Regex("""(\d+)\s*分钟""")
     private val amountRegex = Regex("""(\d+(?:\.\d{1,2})?)\s*(?:元|块|rmb|RMB)?""")
     private val giftRegex = Regex("""送\s*(\d+(?:\.\d{1,2})?)\s*(?:元|块)?""")
 
@@ -30,6 +31,7 @@ object AiMockEngine {
         members: List<MemberEntity>,
         billingConfigs: List<BillingConfigWithRules>,
         transactions: List<TransactionWithMember>,
+        pendingIncompleteDrafts: List<AiBillDraft> = emptyList(),
         now: LocalDateTime = LocalDateTime.now(),
         zoneId: ZoneId = ZoneId.systemDefault()
     ): AiChatMessage {
@@ -42,13 +44,25 @@ object AiMockEngine {
             )
         }
 
-        if (isQueryIntent(trimmed)) {
+        if (pendingIncompleteDrafts.isEmpty() && isQueryIntent(trimmed)) {
             return buildQueryReply(trimmed, members, transactions, now, zoneId)
         }
 
+        // If the previous assistant message has an incomplete draft and the user replies with a short
+        // slot-filling follow-up (without starting a brand new unrelated multi-clause bill), merge it!
         val clauses = splitClauses(trimmed)
-        val drafts = mutableListOf<AiBillDraft>()
+        if (pendingIncompleteDrafts.size == 1 && clauses.size == 1 && isLikelyFollowUp(trimmed, pendingIncompleteDrafts.first())) {
+            val merged = mergeFollowUpIntoDraft(
+                pending = pendingIncompleteDrafts.first(),
+                followUp = trimmed,
+                members = members,
+                billingConfigs = billingConfigs,
+                now = now
+            )
+            return buildAssistantReplyForDrafts(listOf(merged), billingConfigs)
+        }
 
+        val drafts = mutableListOf<AiBillDraft>()
         for (clause in clauses) {
             val parsed = parseClauseToDraft(
                 clause = clause,
@@ -63,27 +77,161 @@ object AiMockEngine {
         }
 
         if (drafts.isEmpty()) {
-            drafts.add(buildFallbackCrossModeDraft(trimmed, members, billingConfigs, now))
+            return AiChatMessage(
+                id = newId(),
+                role = AiMessageRole.ASSISTANT,
+                text = "未能识别出清晰的消费、充值或查账意图。你可以这样说：\n「张三今晚7点到9点竞技模式，现结」或「李四充值200元」。"
+            )
         }
 
-        val unmatchedCount = drafts.count { !it.isMatchedMember }
-        val crossModeCount = drafts.count { it.kind == AiDraftKind.PLAY_CONSUME && it.segments.size > 1 }
-        val replyText = buildString {
-            append("已识别 ${drafts.size} 笔记录")
-            if (crossModeCount > 0) append("（含交叉模式）")
-            if (unmatchedCount > 0) {
-                append("，其中 $unmatchedCount 位未匹配会员，可点击选人或按临时客入账。")
-            } else {
+        return buildAssistantReplyForDrafts(drafts, billingConfigs)
+    }
+
+    private fun buildAssistantReplyForDrafts(
+        drafts: List<AiBillDraft>,
+        billingConfigs: List<BillingConfigWithRules>
+    ): AiChatMessage {
+        val incompleteCount = drafts.count { it.hasMissingFields }
+        val replyText = if (incompleteCount > 0) {
+            val summary = AiDraftValidator.buildClarificationSummary(drafts, billingConfigs)
+            "已识别 ${drafts.size} 笔记录，部分必填信息还需确认：\n$summary"
+        } else {
+            val crossModeCount = drafts.count { it.kind == AiDraftKind.PLAY_CONSUME && it.segments.size > 1 }
+            buildString {
+                append("已识别 ${drafts.size} 笔完整记录")
+                if (crossModeCount > 0) append("（含交叉模式）")
                 append("，请核对后确认入账。")
             }
         }
-
         return AiChatMessage(
             id = newId(),
             role = AiMessageRole.ASSISTANT,
             text = replyText,
             drafts = drafts
         )
+    }
+
+    private fun isLikelyFollowUp(text: String, pending: AiBillDraft): Boolean {
+        val hasNewIntentVerb = text.contains("充值") && pending.kind != AiDraftKind.RECHARGE
+        if (hasNewIntentVerb) return false
+        if (text.contains("；") || text.contains(";")) return false
+        // Short reply supplying missing slot(s) or confirming walk-in/payment
+        return text.length <= 40
+    }
+
+    private fun mergeFollowUpIntoDraft(
+        pending: AiBillDraft,
+        followUp: String,
+        members: List<MemberEntity>,
+        billingConfigs: List<BillingConfigWithRules>,
+        now: LocalDateTime
+    ): AiBillDraft {
+        val signals = AiDraftValidator.inspectInputSignals(followUp, members, billingConfigs)
+        var updated = pending.copy(
+            sourceSnippet = if (pending.sourceSnippet.isBlank()) followUp else "${pending.sourceSnippet}；$followUp"
+        )
+
+        // 1. Customer slot
+        if (signals.matchedMembers.isNotEmpty()) {
+            val m = signals.matchedMembers.maxByOrNull { it.name.length }!!
+            updated = updated.copy(
+                matchedMemberId = m.id,
+                displayCustomerName = m.name,
+                isMatchedMember = true,
+                memberBalanceCents = m.balanceCents,
+                createWalkInIfUnmatched = false,
+                isCustomerConfirmed = true
+            )
+        } else if (AiMissingField.CUSTOMER.key in pending.missingFields || AiMissingField.CUSTOMER_CONFIRM.key in pending.missingFields) {
+            val hintName = extractCustomerHint(followUp)
+            val isWalkInConfirmed = signals.hasExplicitWalkInHint || followUp.contains("临时") || followUp.contains("新客")
+            if (hintName.isNotBlank()) {
+                updated = updated.copy(
+                    displayCustomerName = hintName,
+                    isCustomerConfirmed = isWalkInConfirmed || !pending.isMatchedMember
+                )
+            } else if (isWalkInConfirmed) {
+                updated = updated.copy(
+                    createWalkInIfUnmatched = true,
+                    isCustomerConfirmed = true
+                )
+            }
+        }
+
+        // 2. Payment mode slot
+        if (signals.hasExplicitPaymentMode) {
+            updated = updated.copy(
+                paymentMode = detectPaymentMode(followUp, followUp, null),
+                isPaymentModeConfirmed = true
+            )
+        }
+
+        // 3. Kind-specific slots
+        when (updated.kind) {
+            AiDraftKind.RECHARGE -> {
+                if (signals.hasAmountSignal || Regex("""^\s*\d+(?:\.\d{1,2})?\s*$""").matches(followUp)) {
+                    val clean = giftRegex.replace(followUp, " ")
+                    val yuan = amountRegex.findAll(clean).mapNotNull { it.groupValues[1].toDoubleOrNull() }.firstOrNull { it > 0 }
+                    val giftYuan = giftRegex.find(followUp)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
+                    if (yuan != null && yuan > 0) {
+                        val cents = (yuan * 100).toLong()
+                        val gCents = (giftYuan * 100).toLong()
+                        updated = updated.copy(
+                            calculatedAmountCents = cents,
+                            finalAmountCents = cents,
+                            giftCents = if (gCents > 0) gCents else updated.giftCents,
+                            isAmountConfirmed = true
+                        )
+                    }
+                }
+            }
+
+            AiDraftKind.MANUAL_CONSUME -> {
+                if (signals.hasAmountSignal || Regex("""^\s*\d+(?:\.\d{1,2})?\s*$""").matches(followUp)) {
+                    val yuan = amountRegex.findAll(followUp).mapNotNull { it.groupValues[1].toDoubleOrNull() }.lastOrNull { it > 0 }
+                    if (yuan != null && yuan > 0) {
+                        val cents = (yuan * 100).toLong()
+                        updated = updated.copy(
+                            calculatedAmountCents = cents,
+                            finalAmountCents = cents,
+                            isAmountConfirmed = true
+                        )
+                    }
+                }
+            }
+
+            AiDraftKind.PLAY_CONSUME -> {
+                val parsedSegs = parsePlaySegments(followUp, billingConfigs, signals, now)
+                val newSegs = updated.segments.mapIndexed { idx, oldSeg ->
+                    val candidate = parsedSegs.getOrNull(idx) ?: parsedSegs.firstOrNull()
+                    var next = oldSeg
+                    if (candidate != null && candidate.isTimeConfirmed) {
+                        next = next.copy(
+                            startTime = candidate.startTime,
+                            endTime = candidate.endTime,
+                            isTimeConfirmed = true
+                        )
+                    }
+                    if (candidate != null && candidate.isConfigConfirmed) {
+                        next = next.copy(
+                            configId = candidate.configId,
+                            configName = candidate.configName,
+                            isConfigConfirmed = true
+                        )
+                    }
+                    next
+                }
+                // Also append if user added a second mode in follow-up
+                val finalSegs = if (parsedSegs.size > updated.segments.size && parsedSegs.all { it.isTimeConfirmed }) {
+                    parsedSegs
+                } else {
+                    AiDraftCalculator.chainContiguousSegments(newSegs)
+                }
+                updated = AiDraftCalculator.recalculatePlayDraft(updated.copy(segments = finalSegs), billingConfigs)
+            }
+        }
+
+        return AiDraftValidator.revalidateDraft(updated)
     }
 
     private fun isQueryIntent(text: String): Boolean {
@@ -178,69 +326,84 @@ object AiMockEngine {
         billingConfigs: List<BillingConfigWithRules>,
         now: LocalDateTime
     ): AiBillDraft? {
+        val signals = AiDraftValidator.inspectInputSignals(clause, members, billingConfigs)
         val matchedMember = findBestMember(clause, members)
         val extractedName = matchedMember?.name ?: extractCustomerHint(clause)
+        val isCustomerConfirmed = matchedMember != null || signals.hasExplicitWalkInHint
         val paymentMode = detectPaymentMode(clause, fullText, matchedMember)
+        val isPaymentModeConfirmed = signals.hasExplicitPaymentMode ||
+            AiDraftValidator.inspectInputSignals(fullText, members, billingConfigs).hasExplicitPaymentMode
 
         // 1. Recharge intent
-        if (clause.contains("充值") || Regex("""充\s*\d+""").containsMatchIn(clause)) {
+        if (clause.contains("充值") || Regex("""充\s*\d*""").containsMatchIn(clause) && clause.contains("充")) {
             val cleanClause = giftRegex.replace(clause, " ")
             val rechargeYuan = amountRegex.findAll(cleanClause)
                 .mapNotNull { it.groupValues[1].toDoubleOrNull() }
-                .firstOrNull { it > 0 } ?: 100.0
+                .firstOrNull { it > 0 }
             val giftYuan = giftRegex.find(clause)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
-            val amountCents = (rechargeYuan * 100).toLong()
+            val amountCents = if (rechargeYuan != null) (rechargeYuan * 100).toLong() else 0L
             val giftCents = (giftYuan * 100).toLong()
 
-            return AiBillDraft(
+            val draft = AiBillDraft(
                 id = newId(),
                 kind = AiDraftKind.RECHARGE,
                 matchedMemberId = matchedMember?.id,
                 displayCustomerName = extractedName,
                 isMatchedMember = matchedMember != null,
                 memberBalanceCents = matchedMember?.balanceCents ?: 0L,
-                createWalkInIfUnmatched = false,
+                createWalkInIfUnmatched = matchedMember == null,
                 paymentMode = PaymentMode.DIRECT_PAY,
                 giftCents = giftCents,
                 calculatedAmountCents = amountCents,
                 finalAmountCents = amountCents,
-                note = if (giftCents > 0) "AI识别：充值赠送 ${Formatters.formatCents(giftCents)}" else "AI识别：会员充值",
-                sourceSnippet = clause
+                note = if (giftCents > 0) "充值赠送 ${Formatters.formatCents(giftCents)}" else "",
+                sourceSnippet = clause,
+                isCustomerConfirmed = isCustomerConfirmed,
+                isPaymentModeConfirmed = true,
+                isAmountConfirmed = rechargeYuan != null && amountCents > 0L
             )
+            return AiDraftValidator.revalidateDraft(draft)
         }
 
-        // 2. Manual consume intent (buying snacks/drinks without play duration)
-        val hasPlayHint = timeRangeRegex.containsMatchIn(clause) ||
-            durationHoursRegex.containsMatchIn(clause) ||
-            durationHalfHourRegex.containsMatchIn(clause) ||
+        // 2. Manual consume intent
+        val hasPlayHint = signals.hasAnyPlayTiming ||
+            signals.matchedConfigNames.isNotEmpty() ||
             clause.contains("模式") ||
             clause.contains("游玩") ||
             clause.contains("玩了") ||
-            billingConfigs.any { clause.contains(it.config.name, ignoreCase = true) }
+            clause.contains("玩")
 
         if (!hasPlayHint && (clause.contains("买") || clause.contains("水") || clause.contains("饮料") || clause.contains("消费") || clause.contains("花"))) {
             val yuan = amountRegex.findAll(clause)
                 .mapNotNull { it.groupValues[1].toDoubleOrNull() }
-                .lastOrNull { it > 0 } ?: 15.0
-            val cents = (yuan * 100).toLong()
-            return AiBillDraft(
+                .lastOrNull { it > 0 }
+            val cents = if (yuan != null) (yuan * 100).toLong() else 0L
+            val draft = AiBillDraft(
                 id = newId(),
                 kind = AiDraftKind.MANUAL_CONSUME,
                 matchedMemberId = matchedMember?.id,
                 displayCustomerName = extractedName,
                 isMatchedMember = matchedMember != null,
                 memberBalanceCents = matchedMember?.balanceCents ?: 0L,
-                createWalkInIfUnmatched = true,
+                createWalkInIfUnmatched = matchedMember == null,
                 paymentMode = paymentMode,
                 calculatedAmountCents = cents,
                 finalAmountCents = cents,
                 note = clause.take(28),
-                sourceSnippet = clause
+                sourceSnippet = clause,
+                isCustomerConfirmed = isCustomerConfirmed,
+                isPaymentModeConfirmed = isPaymentModeConfirmed,
+                isAmountConfirmed = yuan != null && cents > 0L
             )
+            return AiDraftValidator.revalidateDraft(draft)
         }
 
-        // 3. Play consume intent (supports cross-mode multiple segments!)
-        val segments = parsePlaySegments(clause, billingConfigs, now)
+        if (!hasPlayHint && matchedMember == null && !signals.hasAmountSignal) {
+            return null
+        }
+
+        // 3. Play consume intent (supports cross-mode multiple segments)
+        val segments = parsePlaySegments(clause, billingConfigs, signals, now)
         val allAddons = billingConfigs.flatMap { it.addons }.distinctBy { it.name }
         val matchedAddons = allAddons.filter { addon ->
             clause.contains(addon.name, ignoreCase = true)
@@ -263,14 +426,20 @@ object AiMockEngine {
             calculatedAmountCents = 0L,
             finalAmountCents = 0L,
             note = if (segments.size > 1) "交叉模式组合游玩" else "",
-            sourceSnippet = clause
+            sourceSnippet = clause,
+            isCustomerConfirmed = isCustomerConfirmed,
+            isPaymentModeConfirmed = isPaymentModeConfirmed,
+            isAmountConfirmed = true
         )
-        return AiDraftCalculator.recalculatePlayDraft(baseDraft, billingConfigs)
+        return AiDraftValidator.revalidateDraft(
+            AiDraftCalculator.recalculatePlayDraft(baseDraft, billingConfigs)
+        )
     }
 
     private fun parsePlaySegments(
         clause: String,
         billingConfigs: List<BillingConfigWithRules>,
+        signals: AiInputSignals,
         now: LocalDateTime
     ): List<AiPlaySegmentDraft> {
         val baseDate = if (clause.contains("昨晚") || clause.contains("昨天")) {
@@ -285,10 +454,10 @@ object AiMockEngine {
 
         val timeMatches = timeRangeRegex.findAll(clause).toList()
         val configKeywords = listOf("竞技", "休闲", "包场", "畅玩", "会员", "普通")
+        val singleConfigOnly = billingConfigs.size <= 1
 
         val segments = mutableListOf<AiPlaySegmentDraft>()
         if (timeMatches.size >= 2) {
-            // Multiple explicit time ranges -> map each to its nearby mode / config
             var lastEnd: LocalDateTime? = null
             timeMatches.forEachIndexed { idx, m ->
                 val (parsedStart, parsedEnd) = extractTimeRange(m, clause, baseDate)
@@ -303,28 +472,29 @@ object AiMockEngine {
 
                 val windowEnd = timeMatches.getOrNull(idx + 1)?.range?.first ?: clause.length
                 val localSlice = clause.substring(m.range.first, windowEnd)
-                val cfg = matchConfigForSlice(localSlice, billingConfigs, idx, configKeywords)
+                val matchedCfg = findExplicitConfigForSlice(localSlice, billingConfigs, configKeywords)
+                val fallbackCfg = matchedCfg ?: billingConfigs.firstOrNull { it.config.isDefault } ?: billingConfigs.firstOrNull()
 
                 segments.add(
                     AiPlaySegmentDraft(
                         id = newId(),
-                        configId = cfg?.config?.id,
-                        configName = cfg?.config?.name ?: fallbackModeName(localSlice, idx),
+                        configId = fallbackCfg?.config?.id,
+                        configName = fallbackCfg?.config?.name ?: fallbackModeName(localSlice, idx),
                         startTime = startTime,
                         endTime = endTime,
                         actualMinutes = 0,
                         billedMinutes = 0,
-                        baseAmountCents = 0L
+                        baseAmountCents = 0L,
+                        isTimeConfirmed = true,
+                        isConfigConfirmed = matchedCfg != null || singleConfigOnly
                     )
                 )
             }
         } else {
-            // Check if cross-mode words appear in one clause (e.g. "休闲转竞技")
             val matchedSubParts = subParts.filter { part ->
                 timeRangeRegex.containsMatchIn(part) ||
-                    durationHoursRegex.containsMatchIn(part) ||
-                    durationHalfHourRegex.containsMatchIn(part) ||
-                    billingConfigs.any { part.contains(it.config.name, ignoreCase = true) } ||
+                    parseDurationMinutes(part) != null ||
+                    findExplicitConfigForSlice(part, billingConfigs, configKeywords) != null ||
                     configKeywords.any { part.contains(it) }
             }
 
@@ -332,6 +502,8 @@ object AiMockEngine {
                 var cursor = LocalDateTime.of(baseDate, LocalTime.of(19, 0))
                 matchedSubParts.forEachIndexed { idx, part ->
                     val rangeMatch = timeRangeRegex.find(part)
+                    val parsedMins = parseDurationMinutes(part)
+                    val hasTiming = rangeMatch != null || parsedMins != null
                     val start: LocalDateTime
                     val end: LocalDateTime
                     if (rangeMatch != null) {
@@ -345,26 +517,31 @@ object AiMockEngine {
                         }
                     } else {
                         start = cursor
-                        val mins = parseDurationMinutes(part) ?: 90
+                        val mins = parsedMins ?: 60
                         end = start.plusMinutes(mins.toLong())
                     }
                     cursor = end
-                    val cfg = matchConfigForSlice(part, billingConfigs, idx, configKeywords)
+                    val matchedCfg = findExplicitConfigForSlice(part, billingConfigs, configKeywords)
+                    val fallbackCfg = matchedCfg ?: billingConfigs.firstOrNull { it.config.isDefault } ?: billingConfigs.firstOrNull()
                     segments.add(
                         AiPlaySegmentDraft(
                             id = newId(),
-                            configId = cfg?.config?.id,
-                            configName = cfg?.config?.name ?: fallbackModeName(part, idx),
+                            configId = fallbackCfg?.config?.id,
+                            configName = fallbackCfg?.config?.name ?: fallbackModeName(part, idx),
                             startTime = start,
                             endTime = end,
                             actualMinutes = 0,
                             billedMinutes = 0,
-                            baseAmountCents = 0L
+                            baseAmountCents = 0L,
+                            isTimeConfirmed = hasTiming,
+                            isConfigConfirmed = matchedCfg != null || singleConfigOnly || configKeywords.any { part.contains(it) }
                         )
                     )
                 }
             } else {
                 val singleRange = timeMatches.firstOrNull()
+                val parsedDuration = parseDurationMinutes(clause)
+                val hasTiming = singleRange != null || parsedDuration != null
                 val start: LocalDateTime
                 val end: LocalDateTime
                 if (singleRange != null) {
@@ -372,21 +549,25 @@ object AiMockEngine {
                     start = parsedStart
                     end = parsedEnd
                 } else {
-                    val mins = parseDurationMinutes(clause) ?: 120
+                    val mins = parsedDuration ?: 60
                     end = now.withSecond(0).withNano(0)
                     start = end.minusMinutes(mins.toLong())
                 }
-                val cfg = matchConfigForSlice(clause, billingConfigs, 0, configKeywords)
+                val matchedCfg = findExplicitConfigForSlice(clause, billingConfigs, configKeywords)
+                val fallbackCfg = matchedCfg ?: billingConfigs.firstOrNull { it.config.isDefault } ?: billingConfigs.firstOrNull()
+                val hasExplicitKeyword = matchedCfg != null || configKeywords.any { clause.contains(it) } || signals.matchedConfigNames.isNotEmpty()
                 segments.add(
                     AiPlaySegmentDraft(
                         id = newId(),
-                        configId = cfg?.config?.id,
-                        configName = cfg?.config?.name ?: "休闲模式",
+                        configId = fallbackCfg?.config?.id,
+                        configName = fallbackCfg?.config?.name ?: "未指定模式",
                         startTime = start,
                         endTime = end,
                         actualMinutes = 0,
                         billedMinutes = 0,
-                        baseAmountCents = 0L
+                        baseAmountCents = 0L,
+                        isTimeConfirmed = hasTiming,
+                        isConfigConfirmed = hasExplicitKeyword || singleConfigOnly
                     )
                 )
             }
@@ -395,44 +576,9 @@ object AiMockEngine {
         return segments
     }
 
-    private fun buildFallbackCrossModeDraft(
-        text: String,
-        members: List<MemberEntity>,
-        billingConfigs: List<BillingConfigWithRules>,
-        now: LocalDateTime
-    ): AiBillDraft {
-        val member = findBestMember(text, members) ?: members.firstOrNull()
-        val firstCfg = billingConfigs.firstOrNull()
-        val secondCfg = billingConfigs.getOrNull(1) ?: firstCfg
-        val baseDate = now.toLocalDate()
-        val s1 = LocalDateTime.of(baseDate, LocalTime.of(19, 0))
-        val s2 = LocalDateTime.of(baseDate, LocalTime.of(20, 30))
-        val s3 = LocalDateTime.of(baseDate, LocalTime.of(22, 0))
-        val draft = AiBillDraft(
-            id = newId(),
-            kind = AiDraftKind.PLAY_CONSUME,
-            matchedMemberId = member?.id,
-            displayCustomerName = member?.name ?: "散客演示",
-            isMatchedMember = member != null,
-            memberBalanceCents = member?.balanceCents ?: 0L,
-            createWalkInIfUnmatched = member == null,
-            paymentMode = PaymentMode.BALANCE,
-            segments = listOf(
-                AiPlaySegmentDraft(newId(), firstCfg?.config?.id, firstCfg?.config?.name ?: "休闲模式", s1, s2, 0, 0, 0L),
-                AiPlaySegmentDraft(newId(), secondCfg?.config?.id, secondCfg?.config?.name ?: "竞技模式", s2, s3, 0, 0, 0L)
-            ),
-            calculatedAmountCents = 0L,
-            finalAmountCents = 0L,
-            note = "",
-            sourceSnippet = text
-        )
-        return AiDraftCalculator.recalculatePlayDraft(draft, billingConfigs)
-    }
-
-    private fun matchConfigForSlice(
+    private fun findExplicitConfigForSlice(
         slice: String,
         configs: List<BillingConfigWithRules>,
-        index: Int,
         keywords: List<String>
     ): BillingConfigWithRules? {
         if (configs.isEmpty()) return null
@@ -441,7 +587,7 @@ object AiMockEngine {
         if (matchedKw != null) {
             configs.firstOrNull { it.config.name.contains(matchedKw, ignoreCase = true) }?.let { return it }
         }
-        return configs[index % configs.size]
+        return null
     }
 
     private fun fallbackModeName(slice: String, idx: Int): String {
@@ -449,8 +595,7 @@ object AiMockEngine {
             slice.contains("竞技") -> "竞技模式"
             slice.contains("休闲") -> "休闲模式"
             slice.contains("包场") -> "包场模式"
-            idx % 2 == 0 -> "休闲模式"
-            else -> "竞技模式"
+            else -> if (idx % 2 == 0) "休闲模式" else "竞技模式"
         }
     }
 
@@ -465,7 +610,7 @@ object AiMockEngine {
         if (walkInMatch != null) return walkInMatch.groupValues[1]
         val leadMatch = Regex("""^(?:给|帮)?([\u4e00-\u9fa5]{1,4}?)(?=[今昨上下晚中早充玩买花，,\d])""").find(clause)
         if (leadMatch != null) return leadMatch.groupValues[1]
-        return "待确认新散客"
+        return ""
     }
 
     private fun detectPaymentMode(
@@ -517,6 +662,10 @@ object AiMockEngine {
             val h = it.groupValues[1].toDoubleOrNull() ?: return null
             return (h * 60).toInt().coerceAtLeast(1)
         }
+        durationMinutesRegex.find(text)?.let {
+            return it.groupValues[1].toIntOrNull()?.coerceAtLeast(1)
+        }
+        if (text.contains("半小时") || text.contains("半个小时")) return 30
         return null
     }
 

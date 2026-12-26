@@ -10,7 +10,10 @@ import com.membermanage.app.ui.ai.AiBillDraft
 import com.membermanage.app.ui.ai.AiChatMessage
 import com.membermanage.app.ui.ai.AiDraftCalculator
 import com.membermanage.app.ui.ai.AiDraftKind
+import com.membermanage.app.ui.ai.AiDraftValidator
+import com.membermanage.app.ui.ai.AiInputSignals
 import com.membermanage.app.ui.ai.AiMessageRole
+import com.membermanage.app.ui.ai.AiMissingField
 import com.membermanage.app.ui.ai.AiPlaySegmentDraft
 import com.membermanage.app.ui.ai.AiProviderConfig
 import com.membermanage.app.ui.ai.AiQueryMetric
@@ -36,7 +39,7 @@ private data class ChatCompletionRequest(
     val model: String,
     val messages: List<ChatCompletionMessage>,
     val temperature: Double = 0.1,
-    val max_tokens: Int = 1200
+    val max_tokens: Int = 1400
 )
 
 @Serializable
@@ -74,8 +77,11 @@ internal data class LlmStructuredReply(
 internal data class LlmBookkeepingItem(
     val kind: String = "PLAY_CONSUME", // "PLAY_CONSUME" | "RECHARGE" | "MANUAL_CONSUME"
     val customerName: String = "",
-    val paymentMode: String = "BALANCE", // "BALANCE" | "DIRECT_PAY"
+    val customerWalkInConfirmed: Boolean = false,
+    val paymentMode: String = "", // "BALANCE" | "DIRECT_PAY" | ""
+    val paymentModeProvided: Boolean = false,
     val amountYuan: Double = 0.0,
+    val amountProvided: Boolean = false,
     val giftYuan: Double = 0.0,
     val note: String = "",
     val addons: List<String> = emptyList(),
@@ -86,7 +92,9 @@ internal data class LlmBookkeepingItem(
 internal data class LlmPlaySegment(
     val startTime: String = "", // "YYYY-MM-DD HH:mm"
     val endTime: String = "",
-    val configName: String = ""
+    val configName: String = "",
+    val timeProvided: Boolean = false,
+    val configProvided: Boolean = false
 )
 
 class AiLlmClient {
@@ -127,6 +135,7 @@ class AiLlmClient {
         members: List<MemberEntity>,
         billingConfigs: List<BillingConfigWithRules>,
         transactions: List<TransactionWithMember>,
+        pendingIncompleteDrafts: List<AiBillDraft> = emptyList(),
         now: LocalDateTime = LocalDateTime.now(),
         zoneId: ZoneId = ZoneId.systemDefault()
     ): Result<AiChatMessage> = withContext(Dispatchers.IO) {
@@ -138,9 +147,27 @@ class AiLlmClient {
                 throw IllegalStateException("请先在右上角设置中配置 API Key")
             }
 
+            // Stage 1: Deterministic regex pre-check on userText (plus pending incomplete context)
+            val combinedAuditText = buildString {
+                pendingIncompleteDrafts.forEach { d ->
+                    if (d.sourceSnippet.isNotBlank()) {
+                        append(d.sourceSnippet)
+                        append(" ")
+                    }
+                }
+                append(userText)
+            }
+            val preSignals = AiDraftValidator.inspectInputSignals(
+                rawText = combinedAuditText,
+                members = members,
+                billingConfigs = billingConfigs
+            )
+
             val systemPrompt = buildSystemPrompt(
                 members = members,
                 billingConfigs = billingConfigs,
+                signals = preSignals,
+                pendingIncompleteDrafts = pendingIncompleteDrafts,
                 now = now
             )
 
@@ -155,6 +182,7 @@ class AiLlmClient {
                 add(ChatCompletionMessage("user", userText))
             }
 
+            // Pass 1: Extract structured fields without inventing missing slots
             val rawResponse = postChatCompletions(
                 baseUrl = baseUrl,
                 apiKey = apiKey,
@@ -178,16 +206,91 @@ class AiLlmClient {
             }
 
             val structured = decodeStructuredReply(content)
-            convertStructuredReplyToChatMessage(
+            val draftMessage = convertStructuredReplyToChatMessage(
                 structured = structured,
-                rawUserText = userText,
+                rawUserText = combinedAuditText,
                 members = members,
                 billingConfigs = billingConfigs,
                 transactions = transactions,
+                signals = preSignals,
+                pendingIncompleteDrafts = pendingIncompleteDrafts,
                 now = now,
                 zoneId = zoneId
             )
+
+            // Stage 3: If local regex/rule audit detects missing required fields, throw back to AI
+            // to organize a targeted, complete clarification prompt for the user!
+            if (draftMessage.drafts.any { it.hasMissingFields }) {
+                val aiClarifiedText = clarifyMissingFieldsWithLlm(
+                    baseUrl = baseUrl,
+                    apiKey = apiKey,
+                    model = model,
+                    rawUserText = combinedAuditText,
+                    drafts = draftMessage.drafts,
+                    billingConfigs = billingConfigs
+                )
+                if (!aiClarifiedText.isNullOrBlank()) {
+                    return@runCatching draftMessage.copy(text = aiClarifiedText)
+                }
+            }
+
+            draftMessage
         }
+    }
+
+    private fun clarifyMissingFieldsWithLlm(
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        rawUserText: String,
+        drafts: List<AiBillDraft>,
+        billingConfigs: List<BillingConfigWithRules>
+    ): String? {
+        val gapSummary = AiDraftValidator.buildClarificationSummary(drafts, billingConfigs)
+        if (gapSummary.isBlank()) return null
+
+        val draftStateDesc = drafts.mapIndexed { idx, d ->
+            val missingLabels = d.missingFields.mapNotNull { AiMissingField.fromKey(it)?.label }
+            val segDesc = if (d.segments.isNotEmpty()) {
+                d.segments.joinToString("；") { s ->
+                    val tOk = if (s.isTimeConfirmed) "${s.startTime.format(dateTimeFormatter)}~${s.endTime.format(dateTimeFormatter)}" else "时间未定"
+                    val cOk = if (s.isConfigConfirmed) s.configName else "模式未定"
+                    "$cOk($tOk)"
+                }
+            } else {
+                "金额 ¥${Formatters.formatCentsInput(d.finalAmountCents)}"
+            }
+            "${idx + 1}. 类型=${d.kind.label}, 客户=${d.displayCustomerName.ifBlank { "未确定" }}, 已有=$segDesc, 缺失=${missingLabels.joinToString("、")}"
+        }.joinToString("\n")
+
+        val prompt = """
+            你是严谨的门店记账审核助手。用户输入：「$rawUserText」
+            经系统规则核查后，以下记账草稿仍缺少必填信息：
+            $draftStateDesc
+
+            本地规则缺失清单：
+            $gapSummary
+
+            请你用简洁、自然的中文向店长一次性列出「已识别的内容」和「还需补充/确认的必填项」，方便店长直接回复补全或点击卡片修改。不要输出 JSON，不超过 120 字。
+        """.trimIndent()
+
+        return runCatching {
+            val raw = postChatCompletions(
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                bodyJson = json.encodeToString(
+                    ChatCompletionRequest(
+                        model = model,
+                        messages = listOf(ChatCompletionMessage("user", prompt)),
+                        temperature = 0.2,
+                        max_tokens = 300
+                    )
+                )
+            )
+            json.decodeFromString<ChatCompletionResponse>(raw)
+                .choices.firstOrNull()?.message?.content?.trim()
+                ?.takeIf { it.isNotBlank() }
+        }.getOrNull()
     }
 
     internal fun decodeStructuredReply(rawContent: String): LlmStructuredReply {
@@ -208,6 +311,8 @@ class AiLlmClient {
         members: List<MemberEntity>,
         billingConfigs: List<BillingConfigWithRules>,
         transactions: List<TransactionWithMember>,
+        signals: AiInputSignals = AiDraftValidator.inspectInputSignals(rawUserText, members, billingConfigs),
+        pendingIncompleteDrafts: List<AiBillDraft> = emptyList(),
         now: LocalDateTime,
         zoneId: ZoneId
     ): AiChatMessage {
@@ -227,36 +332,42 @@ class AiLlmClient {
             return AiChatMessage(
                 id = UUID.randomUUID().toString(),
                 role = AiMessageRole.ASSISTANT,
-                text = structured.reply.ifBlank { "未能识别出明确的记账明细，请再补充一下客户、项目或时间段。" }
+                text = structured.reply.ifBlank { "未能识别出明确的记账明细，请补充客户、项目或时间段。" }
             )
         }
 
-        val drafts = structured.items.map { item ->
+        val drafts = structured.items.mapIndexed { index, item ->
+            val pendingMatch = pendingIncompleteDrafts.getOrNull(index)
             mapItemToDraft(
                 item = item,
                 rawUserText = rawUserText,
                 members = members,
                 billingConfigs = billingConfigs,
+                signals = signals,
+                pendingFallback = pendingMatch,
                 now = now
             )
         }
 
-        val defaultReply = buildString {
-            append("已识别 ${drafts.size} 笔记录")
-            val crossCount = drafts.count { it.kind == AiDraftKind.PLAY_CONSUME && it.segments.size > 1 }
-            if (crossCount > 0) append("（含交叉模式）")
-            val unmatched = drafts.count { !it.isMatchedMember }
-            if (unmatched > 0) {
-                append("，其中 $unmatched 位未匹配会员，可点击换人或按临时客入账。")
-            } else {
-                append("，请核对后确认入账。")
+        val hasIncomplete = drafts.any { it.hasMissingFields }
+        val replyText = if (hasIncomplete) {
+            AiDraftValidator.buildClarificationSummary(drafts, billingConfigs)
+        } else {
+            structured.reply.ifBlank {
+                buildString {
+                    append("已识别 ${drafts.size} 笔完整记录")
+                    if (drafts.any { it.kind == AiDraftKind.PLAY_CONSUME && it.segments.size > 1 }) {
+                        append("（含交叉模式）")
+                    }
+                    append("，请核对后确认入账。")
+                }
             }
         }
 
         return AiChatMessage(
             id = UUID.randomUUID().toString(),
             role = AiMessageRole.ASSISTANT,
-            text = structured.reply.ifBlank { defaultReply },
+            text = replyText,
             drafts = drafts
         )
     }
@@ -266,9 +377,11 @@ class AiLlmClient {
         rawUserText: String,
         members: List<MemberEntity>,
         billingConfigs: List<BillingConfigWithRules>,
+        signals: AiInputSignals,
+        pendingFallback: AiBillDraft?,
         now: LocalDateTime
     ): AiBillDraft {
-        val rawName = item.customerName.trim().ifEmpty { "待确认客户" }
+        val rawName = item.customerName.trim().ifBlank { pendingFallback?.displayCustomerName.orEmpty() }
         val matchedMember = members.firstOrNull { it.name.equals(rawName, ignoreCase = true) }
             ?: members.filter { it.name.isNotBlank() && rawName.contains(it.name, ignoreCase = true) }
                 .maxByOrNull { it.name.length }
@@ -279,17 +392,34 @@ class AiLlmClient {
             else -> AiDraftKind.PLAY_CONSUME
         }
 
+        val isCustomerConfirmed = matchedMember != null ||
+            item.customerWalkInConfirmed ||
+            signals.hasExplicitWalkInHint ||
+            (pendingFallback?.isCustomerConfirmed == true)
+
+        val paymentModeConfirmed = item.paymentModeProvided ||
+            signals.hasExplicitPaymentMode ||
+            (pendingFallback?.isPaymentModeConfirmed == true)
+
         val paymentMode = when {
             kind == AiDraftKind.RECHARGE -> PaymentMode.DIRECT_PAY
             item.paymentMode.equals("DIRECT_PAY", ignoreCase = true) -> PaymentMode.DIRECT_PAY
             item.paymentMode.equals("BALANCE", ignoreCase = true) -> PaymentMode.BALANCE
+            pendingFallback != null && pendingFallback.isPaymentModeConfirmed -> pendingFallback.paymentMode
             matchedMember != null -> PaymentMode.BALANCE
             else -> PaymentMode.DIRECT_PAY
         }
 
-        return when (kind) {
+        val rawDraft = when (kind) {
             AiDraftKind.RECHARGE -> {
-                val cents = (item.amountYuan * 100).toLong().coerceAtLeast(100L)
+                // Cross-verify against regex so LLM cannot invent default amount when user gave no number
+                val amountConfirmed = (item.amountProvided && signals.hasAmountSignal && item.amountYuan > 0.0) ||
+                    (pendingFallback?.kind == AiDraftKind.RECHARGE && pendingFallback.isAmountConfirmed)
+                val cents = if (item.amountYuan > 0.0 && signals.hasAmountSignal) {
+                    (item.amountYuan * 100).toLong()
+                } else {
+                    pendingFallback?.finalAmountCents ?: 0L
+                }
                 val giftCents = (item.giftYuan * 100).toLong().coerceAtLeast(0L)
                 AiBillDraft(
                     id = UUID.randomUUID().toString(),
@@ -304,12 +434,21 @@ class AiLlmClient {
                     calculatedAmountCents = cents,
                     finalAmountCents = cents,
                     note = item.note.trim(),
-                    sourceSnippet = rawUserText
+                    sourceSnippet = rawUserText,
+                    isCustomerConfirmed = isCustomerConfirmed,
+                    isPaymentModeConfirmed = true,
+                    isAmountConfirmed = amountConfirmed && cents > 0L
                 )
             }
 
             AiDraftKind.MANUAL_CONSUME -> {
-                val cents = (item.amountYuan * 100).toLong().coerceAtLeast(100L)
+                val amountConfirmed = (item.amountProvided && signals.hasAmountSignal && item.amountYuan > 0.0) ||
+                    (pendingFallback?.kind == AiDraftKind.MANUAL_CONSUME && pendingFallback.isAmountConfirmed)
+                val cents = if (item.amountYuan > 0.0 && signals.hasAmountSignal) {
+                    (item.amountYuan * 100).toLong()
+                } else {
+                    pendingFallback?.finalAmountCents ?: 0L
+                }
                 AiBillDraft(
                     id = UUID.randomUUID().toString(),
                     kind = AiDraftKind.MANUAL_CONSUME,
@@ -322,35 +461,55 @@ class AiLlmClient {
                     calculatedAmountCents = cents,
                     finalAmountCents = cents,
                     note = item.note.trim(),
-                    sourceSnippet = rawUserText
+                    sourceSnippet = rawUserText,
+                    isCustomerConfirmed = isCustomerConfirmed,
+                    isPaymentModeConfirmed = paymentModeConfirmed,
+                    isAmountConfirmed = amountConfirmed && cents > 0L
                 )
             }
 
             AiDraftKind.PLAY_CONSUME -> {
-                val parsedSegments = item.segments.mapIndexedNotNull { idx, seg ->
-                    val start = parseLocalDateTime(seg.startTime, now)
-                        ?: now.minusHours(2).withSecond(0).withNano(0)
-                    var end = parseLocalDateTime(seg.endTime, now)
-                        ?: start.plusHours(1)
+                val singleConfigOnly = billingConfigs.size <= 1
+                val parsedSegments = item.segments.mapIndexed { idx, seg ->
+                    val prevSeg = pendingFallback?.segments?.getOrNull(idx)
+                    val parsedStart = parseLocalDateTime(seg.startTime, now)
+                    val parsedEnd = parseLocalDateTime(seg.endTime, now)
+                    val timeConfirmed = (seg.timeProvided && signals.hasAnyPlayTiming && parsedStart != null && parsedEnd != null) ||
+                        (prevSeg?.isTimeConfirmed == true)
+
+                    val start = parsedStart ?: prevSeg?.startTime ?: now.minusHours(1).withSecond(0).withNano(0)
+                    var end = parsedEnd ?: prevSeg?.endTime ?: start.plusHours(1)
                     if (!end.isAfter(start)) {
                         end = end.plusDays(1)
                     }
-                    val cfg = billingConfigs.firstOrNull {
+
+                    val matchedCfg = billingConfigs.firstOrNull {
                         it.config.name.equals(seg.configName.trim(), ignoreCase = true)
                     } ?: billingConfigs.firstOrNull {
                         seg.configName.isNotBlank() && it.config.name.contains(seg.configName.trim(), ignoreCase = true)
-                    } ?: billingConfigs.firstOrNull { it.config.isDefault }
-                        ?: billingConfigs.getOrNull(idx % billingConfigs.size.coerceAtLeast(1))
+                    }
+
+                    val configConfirmed = (seg.configProvided && matchedCfg != null && (signals.matchedConfigNames.isNotEmpty() || singleConfigOnly)) ||
+                        (matchedCfg != null && signals.matchedConfigNames.any { it.equals(matchedCfg.config.name, ignoreCase = true) }) ||
+                        singleConfigOnly ||
+                        (prevSeg?.isConfigConfirmed == true)
+
+                    val resolvedCfg = matchedCfg
+                        ?: prevSeg?.let { p -> billingConfigs.firstOrNull { it.config.id == p.configId } }
+                        ?: billingConfigs.firstOrNull { it.config.isDefault }
+                        ?: billingConfigs.firstOrNull()
 
                     AiPlaySegmentDraft(
                         id = UUID.randomUUID().toString(),
-                        configId = cfg?.config?.id,
-                        configName = cfg?.config?.name ?: seg.configName.ifBlank { "默认方案" },
+                        configId = resolvedCfg?.config?.id,
+                        configName = resolvedCfg?.config?.name ?: seg.configName.ifBlank { "未指定模式" },
                         startTime = start,
                         endTime = end,
                         actualMinutes = 0,
                         billedMinutes = 0,
-                        baseAmountCents = 0L
+                        baseAmountCents = 0L,
+                        isTimeConfirmed = timeConfirmed,
+                        isConfigConfirmed = configConfirmed
                     )
                 }.ifEmpty {
                     val cfg = billingConfigs.firstOrNull { it.config.isDefault } ?: billingConfigs.firstOrNull()
@@ -359,12 +518,14 @@ class AiLlmClient {
                         AiPlaySegmentDraft(
                             id = UUID.randomUUID().toString(),
                             configId = cfg?.config?.id,
-                            configName = cfg?.config?.name ?: "默认方案",
+                            configName = cfg?.config?.name ?: "未指定模式",
                             startTime = end.minusHours(1),
                             endTime = end,
                             actualMinutes = 0,
                             billedMinutes = 0,
-                            baseAmountCents = 0L
+                            baseAmountCents = 0L,
+                            isTimeConfirmed = false,
+                            isConfigConfirmed = singleConfigOnly
                         )
                     )
                 }
@@ -393,11 +554,16 @@ class AiLlmClient {
                     calculatedAmountCents = 0L,
                     finalAmountCents = 0L,
                     note = item.note.trim(),
-                    sourceSnippet = rawUserText
+                    sourceSnippet = rawUserText,
+                    isCustomerConfirmed = isCustomerConfirmed,
+                    isPaymentModeConfirmed = paymentModeConfirmed,
+                    isAmountConfirmed = true
                 )
                 AiDraftCalculator.recalculatePlayDraft(baseDraft, billingConfigs)
             }
         }
+
+        return AiDraftValidator.revalidateDraft(rawDraft)
     }
 
     private fun buildLocalQueryReply(
@@ -478,6 +644,8 @@ class AiLlmClient {
     private fun buildSystemPrompt(
         members: List<MemberEntity>,
         billingConfigs: List<BillingConfigWithRules>,
+        signals: AiInputSignals,
+        pendingIncompleteDrafts: List<AiBillDraft>,
         now: LocalDateTime
     ): String {
         val configsText = billingConfigs.joinToString("\n") { cwr ->
@@ -491,6 +659,15 @@ class AiLlmClient {
             "${m.name}($tag)"
         }.ifBlank { "暂无" }
 
+        val pendingContext = if (pendingIncompleteDrafts.isEmpty()) {
+            "无"
+        } else {
+            pendingIncompleteDrafts.joinToString("\n") { d ->
+                val missing = d.missingFields.mapNotNull { AiMissingField.fromKey(it)?.label }.joinToString("、")
+                "- 类型=${d.kind.label}, 客户=${d.displayCustomerName}, 缺失=$missing, 已有=${d.sourceSnippet}"
+            }
+        }
+
         return """
             你是桌游/主机体验店记账助手，只负责把店长的自然语言准确转成结构化 JSON，不要自己计算游玩金额（由本地系统精确计费）。
             当前时间：${now.format(dateTimeFormatter)}
@@ -501,6 +678,16 @@ class AiLlmClient {
             可选整单附加项：$addonsSet
             已有客户名单：$membersText
 
+            本地正则预检信号：
+            - 检测到明确起止时间/时长：${signals.hasAnyPlayTiming}
+            - 检测到明确金额数字：${signals.hasAmountSignal}
+            - 检测到明确结算方式：${signals.hasExplicitPaymentMode}
+            - 检测到新客/散客词：${signals.hasExplicitWalkInHint}
+            - 匹配到的计费方案：${signals.matchedConfigNames.joinToString("、").ifBlank { "无" }}
+
+            上一轮待补全草稿（若用户本次在补充信息，请与旧信息合并输出完整条）：
+            $pendingContext
+
             请严格只输出一个 JSON 对象，不要包含 Markdown 代码块或多余解释：
             {
               "intent": "bookkeeping" 或 "query" 或 "chat",
@@ -510,9 +697,12 @@ class AiLlmClient {
               "items": [
                 {
                   "kind": "PLAY_CONSUME" 或 "RECHARGE" 或 "MANUAL_CONSUME",
-                  "customerName": "客户名字",
-                  "paymentMode": "BALANCE" 或 "DIRECT_PAY",
+                  "customerName": "客户名字，未提到则填空字符串",
+                  "customerWalkInConfirmed": true或false,
+                  "paymentMode": "BALANCE" 或 "DIRECT_PAY" 或 "",
+                  "paymentModeProvided": true或false,
                   "amountYuan": 0.0,
+                  "amountProvided": true或false,
                   "giftYuan": 0.0,
                   "note": "备注",
                   "addons": ["附加项名称"],
@@ -520,18 +710,21 @@ class AiLlmClient {
                     {
                       "startTime": "YYYY-MM-DD HH:mm",
                       "endTime": "YYYY-MM-DD HH:mm",
-                      "configName": "匹配的计费方案名称"
+                      "configName": "匹配的计费方案名称，未提及则填空字符串",
+                      "timeProvided": true或false,
+                      "configProvided": true或false
                     }
                   ]
                 }
               ]
             }
 
-            规则：
-            1. 如果用户一句话包含多个人或多件事，拆成 items 数组里的多条；
-            2. 如果同一个人在同一晚先后切换不同模式（例如先休闲再竞技），只生成 1 条 PLAY_CONSUME，把各时间段按顺序放进 segments 数组；
-            3. 提到现结/微信/支付宝/现金支付时 paymentMode 设为 DIRECT_PAY；会员默认 BALANCE；
-            4. 如果用户是在查营收/统计/余额/回头客，intent 设为 "query"，items 留空。
+            严格规则：
+            1. 严禁脑补或编造用户未明确提供的信息！用户没说金额则 amountProvided=false, amountYuan=0；没说时间/时长则 timeProvided=false；没说模式则 configProvided=false；没说现结/扣余额则 paymentModeProvided=false；
+            2. 如果用户一句话包含多个人或多件事，拆成 items 数组里的多条；
+            3. 如果同一个人在同一晚先后切换不同模式（例如先休闲再竞技），只生成 1 条 PLAY_CONSUME，把各时间段按顺序放进 segments 数组；
+            4. 如果用户是在补充上一轮待补全草稿的缺失字段，请保留旧草稿已有的客户/时段/模式，并把新补充的字段合并进去；
+            5. 如果用户是在查营收/统计/余额/回头客，intent 设为 "query"，items 留空。
         """.trimIndent()
     }
 

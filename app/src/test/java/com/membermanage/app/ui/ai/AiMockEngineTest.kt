@@ -106,7 +106,7 @@ class AiMockEngineTest {
     fun `parses multiple mixed bills in single sentence`() {
         val now = LocalDateTime.of(2026, 12, 26, 18, 0)
         val reply = AiMockEngine.processInput(
-            userText = "李四充值300送30；散客小陈下午2点到4点休闲模式现结；小王买水花16元",
+            userText = "李四充值300送30；散客小陈下午2点到4点休闲模式现结；散客小王买水花16元现金",
             members = sampleMembers(),
             billingConfigs = sampleConfigs(),
             transactions = emptyList(),
@@ -117,12 +117,14 @@ class AiMockEngineTest {
         val recharge = reply.drafts[0]
         assertEquals(AiDraftKind.RECHARGE, recharge.kind)
         assertTrue(recharge.isMatchedMember)
+        assertFalse(recharge.hasMissingFields)
         assertEquals(30000L, recharge.finalAmountCents)
         assertEquals(3000L, recharge.giftCents)
 
         val play = reply.drafts[1]
         assertEquals(AiDraftKind.PLAY_CONSUME, play.kind)
         assertFalse(play.isMatchedMember)
+        assertFalse(play.hasMissingFields)
         assertEquals("小陈", play.displayCustomerName)
         assertEquals(PaymentMode.DIRECT_PAY, play.paymentMode)
         assertEquals(4000L, play.finalAmountCents)
@@ -130,7 +132,43 @@ class AiMockEngineTest {
         val manual = reply.drafts[2]
         assertEquals(AiDraftKind.MANUAL_CONSUME, manual.kind)
         assertFalse(manual.isMatchedMember)
+        assertFalse(manual.hasMissingFields)
         assertEquals(1600L, manual.finalAmountCents)
+    }
+
+    @Test
+    fun `incomplete input flags missing required fields and merges on follow-up`() {
+        val now = LocalDateTime.of(2026, 12, 26, 22, 0)
+        val firstReply = AiMockEngine.processInput(
+            userText = "张三昨晚玩了",
+            members = sampleMembers(),
+            billingConfigs = sampleConfigs(),
+            transactions = emptyList(),
+            now = now
+        )
+
+        assertEquals(1, firstReply.drafts.size)
+        val incomplete = firstReply.drafts.first()
+        assertTrue(incomplete.hasMissingFields)
+        assertTrue(AiMissingField.PLAY_TIME.key in incomplete.missingFields)
+        assertTrue(AiMissingField.BILLING_CONFIG.key in incomplete.missingFields)
+        assertTrue(AiMissingField.PAYMENT_MODE.key in incomplete.missingFields)
+
+        val secondReply = AiMockEngine.processInput(
+            userText = "7点到9点，竞技模式，现结",
+            members = sampleMembers(),
+            billingConfigs = sampleConfigs(),
+            transactions = emptyList(),
+            pendingIncompleteDrafts = listOf(incomplete),
+            now = now
+        )
+
+        assertEquals(1, secondReply.drafts.size)
+        val completed = secondReply.drafts.first()
+        assertFalse(completed.hasMissingFields)
+        assertEquals("竞技模式", completed.segments.first().configName)
+        assertEquals(PaymentMode.DIRECT_PAY, completed.paymentMode)
+        assertEquals(6000L, completed.finalAmountCents)
     }
 
     @Test

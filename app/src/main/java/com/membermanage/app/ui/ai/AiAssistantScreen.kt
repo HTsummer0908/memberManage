@@ -140,12 +140,12 @@ fun AiAssistantScreen(
                 prompt = "${m2}充值300送30；散客小陈下午2点到4点${c1}现结；小王买水花16元"
             ),
             AiQuickPromptSample(
-                tag = "自然查账",
-                prompt = "今天营收多少？${m1}余额和回头客情况怎么样？"
+                tag = "补全追问",
+                prompt = "${m1}昨晚玩了两个小时"
             ),
             AiQuickPromptSample(
-                tag = "未匹配新客",
-                prompt = "新来的客人阿强，晚上8点到10点${c2}，现结"
+                tag = "自然查账",
+                prompt = "今天营收多少？${m1}余额和回头客情况怎么样？"
             )
         )
     }
@@ -287,13 +287,23 @@ fun AiAssistantScreen(
                                 onEditSegments = { draft -> editingSegmentTarget = msg.id to draft },
                                 onPickMember = { draft -> pickingMemberTarget = msg.id to draft },
                                 onToggleWalkIn = { draft ->
+                                    val nextCreate = !draft.createWalkInIfUnmatched
                                     onUpdateDraft(
                                         msg.id,
-                                        draft.copy(createWalkInIfUnmatched = !draft.createWalkInIfUnmatched)
+                                        draft.copy(
+                                            createWalkInIfUnmatched = nextCreate,
+                                            isCustomerConfirmed = nextCreate || draft.isMatchedMember
+                                        )
                                     )
                                 },
                                 onTogglePaymentMode = { draft, mode ->
-                                    onUpdateDraft(msg.id, draft.copy(paymentMode = mode))
+                                    onUpdateDraft(
+                                        msg.id,
+                                        draft.copy(
+                                            paymentMode = mode,
+                                            isPaymentModeConfirmed = true
+                                        )
+                                    )
                                 },
                                 onEditAmount = { draft -> editingAmountTarget = msg.id to draft },
                                 onPreviewTrace = { draft -> previewTraceDraft = draft }
@@ -357,7 +367,8 @@ fun AiAssistantScreen(
                         displayCustomerName = chosen.name,
                         isMatchedMember = true,
                         memberBalanceCents = chosen.balanceCents,
-                        createWalkInIfUnmatched = false
+                        createWalkInIfUnmatched = false,
+                        isCustomerConfirmed = true
                     )
                 )
             },
@@ -370,7 +381,14 @@ fun AiAssistantScreen(
             initialAmountCents = targetDraft.finalAmountCents,
             onDismiss = { editingAmountTarget = null },
             onConfirm = { cents ->
-                onUpdateDraft(msgId, targetDraft.copy(finalAmountCents = cents))
+                onUpdateDraft(
+                    msgId,
+                    targetDraft.copy(
+                        finalAmountCents = cents,
+                        calculatedAmountCents = if (targetDraft.kind == AiDraftKind.PLAY_CONSUME) targetDraft.calculatedAmountCents else cents,
+                        isAmountConfirmed = cents > 0L
+                    )
+                )
             }
         )
     }
@@ -504,7 +522,7 @@ private fun AiAssistantBubbleGroup(
     onEditAmount: (AiBillDraft) -> Unit,
     onPreviewTrace: (AiBillDraft) -> Unit
 ) {
-    val pendingDrafts = message.drafts.count { it.status == AiDraftStatus.PENDING_VERIFY }
+    val readyDraftsCount = message.drafts.count { it.status == AiDraftStatus.PENDING_VERIFY && !it.hasMissingFields }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -562,7 +580,7 @@ private fun AiAssistantBubbleGroup(
             )
         }
 
-        if (pendingDrafts >= 2) {
+        if (readyDraftsCount >= 2) {
             Button(
                 onClick = onConfirmAll,
                 shape = RoundedCornerShape(14.dp),
@@ -571,7 +589,7 @@ private fun AiAssistantBubbleGroup(
             ) {
                 Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("全部确认入账 ($pendingDrafts 笔)", fontWeight = FontWeight.Bold)
+                Text("全部确认入账 ($readyDraftsCount 笔)", fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -647,6 +665,7 @@ private fun AiQueryResultCard(card: AiQuerySummaryCard) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AiBillDraftCard(
     draft: AiBillDraft,
@@ -662,11 +681,12 @@ private fun AiBillDraftCard(
     val timeFmt = remember { DateTimeFormatter.ofPattern("HH:mm") }
     val isPending = draft.status == AiDraftStatus.PENDING_VERIFY
     val isConfirmed = draft.status == AiDraftStatus.CONFIRMED
+    val hasMissing = isPending && draft.hasMissingFields
 
     val borderColor = when (draft.status) {
         AiDraftStatus.CONFIRMED -> IncomeGreen.copy(alpha = 0.65f)
         AiDraftStatus.DISMISSED -> MaterialTheme.colorScheme.outlineVariant
-        AiDraftStatus.PENDING_VERIFY -> if (!draft.isMatchedMember) {
+        AiDraftStatus.PENDING_VERIFY -> if (hasMissing || !draft.isMatchedMember) {
             ExpenseOrange.copy(alpha = 0.7f)
         } else {
             PrimaryBlue.copy(alpha = 0.45f)
@@ -706,21 +726,68 @@ private fun AiBillDraftCard(
 
                 StatusPill(
                     text = when (draft.status) {
-                        AiDraftStatus.PENDING_VERIFY -> "待核验"
+                        AiDraftStatus.PENDING_VERIFY -> if (hasMissing) "待补全 (${draft.missingFields.size}项)" else "待核验"
                         AiDraftStatus.CONFIRMED -> "已入账 ✓"
                         AiDraftStatus.DISMISSED -> "已忽略"
                     },
                     containerColor = when (draft.status) {
-                        AiDraftStatus.PENDING_VERIFY -> PrimaryBlue.copy(alpha = 0.12f)
+                        AiDraftStatus.PENDING_VERIFY -> if (hasMissing) ExpenseOrange.copy(alpha = 0.14f) else PrimaryBlue.copy(alpha = 0.12f)
                         AiDraftStatus.CONFIRMED -> IncomeGreen.copy(alpha = 0.16f)
                         AiDraftStatus.DISMISSED -> MaterialTheme.colorScheme.surfaceVariant
                     },
                     contentColor = when (draft.status) {
-                        AiDraftStatus.PENDING_VERIFY -> PrimaryBlue
+                        AiDraftStatus.PENDING_VERIFY -> if (hasMissing) ExpenseOrange else PrimaryBlue
                         AiDraftStatus.CONFIRMED -> IncomeGreen
                         AiDraftStatus.DISMISSED -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
                 )
+            }
+
+            if (hasMissing) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ExpenseOrange.copy(alpha = 0.1f),
+                    border = BorderStroke(1.dp, ExpenseOrange.copy(alpha = 0.35f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "以下必填项还需确认或补全（点标签可快速填写）：",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ExpenseOrange
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            draft.missingFields.mapNotNull { AiMissingField.fromKey(it) }.forEach { field ->
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        when (field) {
+                                            AiMissingField.CUSTOMER, AiMissingField.CUSTOMER_CONFIRM -> onPickMember()
+                                            AiMissingField.BILLING_CONFIG, AiMissingField.PLAY_TIME -> onEditSegments()
+                                            AiMissingField.RECHARGE_AMOUNT, AiMissingField.CONSUME_AMOUNT -> onEditAmount()
+                                            AiMissingField.PAYMENT_MODE -> onTogglePaymentMode(draft.paymentMode)
+                                        }
+                                    },
+                                    label = {
+                                        Text(
+                                            text = "缺：${field.label}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ExpenseOrange
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // Customer Match Row — clear interactive affordance for switching or creating walk-in
@@ -958,13 +1025,26 @@ private fun AiBillDraftCard(
 
             // Payment mode & Final Amount
             if (draft.kind != AiDraftKind.RECHARGE && isPending) {
-                SegmentedPillBar(
-                    options = listOf("扣余额", "当场现结"),
-                    selectedIndex = if (draft.paymentMode == PaymentMode.DIRECT_PAY) 1 else 0,
-                    onSelect = { idx ->
-                        onTogglePaymentMode(if (idx == 1) PaymentMode.DIRECT_PAY else PaymentMode.BALANCE)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (!draft.isPaymentModeConfirmed) {
+                        Text(
+                            text = "请确认结算方式（点击下方选项确认）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ExpenseOrange,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
-                )
+                    SegmentedPillBar(
+                        options = listOf("扣余额", "当场现结"),
+                        selectedIndex = if (draft.paymentMode == PaymentMode.DIRECT_PAY) 1 else 0,
+                        onSelect = { idx ->
+                            onTogglePaymentMode(if (idx == 1) PaymentMode.DIRECT_PAY else PaymentMode.BALANCE)
+                        },
+                        border = if (!draft.isPaymentModeConfirmed) {
+                            BorderStroke(1.dp, ExpenseOrange.copy(alpha = 0.65f))
+                        } else null
+                    )
+                }
             }
 
             Row(
@@ -982,10 +1062,22 @@ private fun AiBillDraftCard(
                     modifier = if (isPending) Modifier.clickable(onClick = onEditAmount) else Modifier
                 ) {
                     Text(
-                        text = Formatters.formatCents(draft.finalAmountCents),
-                        style = MaterialTheme.typography.titleLarge,
+                        text = if (!draft.isAmountConfirmed && draft.finalAmountCents <= 0L) {
+                            "点击输入金额"
+                        } else {
+                            Formatters.formatCents(draft.finalAmountCents)
+                        },
+                        style = if (!draft.isAmountConfirmed && draft.finalAmountCents <= 0L) {
+                            MaterialTheme.typography.titleMedium
+                        } else {
+                            MaterialTheme.typography.titleLarge
+                        },
                         fontWeight = FontWeight.Bold,
-                        color = if (draft.kind == AiDraftKind.RECHARGE) IncomeGreen else ExpenseOrange
+                        color = when {
+                            !draft.isAmountConfirmed -> ExpenseOrange
+                            draft.kind == AiDraftKind.RECHARGE -> IncomeGreen
+                            else -> ExpenseOrange
+                        }
                     )
                     if (isPending) {
                         Spacer(modifier = Modifier.width(4.dp))
@@ -1016,13 +1108,17 @@ private fun AiBillDraftCard(
                     }
                     Button(
                         onClick = onConfirm,
+                        enabled = !hasMissing,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue),
                         modifier = Modifier.weight(1.6f)
                     ) {
                         Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("确认入账", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (hasMissing) "补全后可入账" else "确认入账",
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             } else if (isConfirmed) {

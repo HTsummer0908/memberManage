@@ -62,8 +62,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -111,7 +109,9 @@ import com.membermanage.app.ui.billing.PlayConsumeScreen
 import com.membermanage.app.ui.billing.QuickExtendDialog
 import com.membermanage.app.ui.billing.RechargeScreen
 import com.membermanage.app.ui.components.LedgerCard
+import com.membermanage.app.ui.components.TopNotificationOverlay
 import com.membermanage.app.ui.components.UpdateCenterDialog
+import com.membermanage.app.ui.components.rememberTopNotificationState
 import com.membermanage.app.ui.theme.ArrearsRed
 import com.membermanage.app.ui.theme.SecondaryTeal
 import com.membermanage.app.ui.details.TransactionDetailsScreen
@@ -249,7 +249,7 @@ fun MemberManageRoot(
     val currentAccountId = state.accountId
 
     val navController = rememberNavController()
-    val snackbarHostState = remember { SnackbarHostState() }
+    val topNotificationState = rememberTopNotificationState()
 
     val account by workspaceViewModel.currentAccount.collectAsStateWithLifecycle()
     val members by workspaceViewModel.members.collectAsStateWithLifecycle()
@@ -352,13 +352,13 @@ fun MemberManageRoot(
     LaunchedEffect(currentAccountId, pendingEntryNotice) {
         val msg = workspaceViewModel.consumeEntryNotice()
         if (!msg.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(msg)
+            topNotificationState.show(msg)
         }
     }
 
     LaunchedEffect(Unit) {
         workspaceViewModel.toastEvents.collect { msg ->
-            snackbarHostState.showSnackbar(msg)
+            topNotificationState.show(msg)
         }
     }
 
@@ -368,10 +368,10 @@ fun MemberManageRoot(
 
     val saveableStateHolder = rememberSaveableStateHolder()
 
-    Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        bottomBar = {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            bottomBar = {
             if (isOnMain) {
                 FiveSlotBottomDock(
                     activeTab = activeTab,
@@ -900,6 +900,12 @@ fun MemberManageRoot(
                 }
             }
         }
+    }
+
+        TopNotificationOverlay(
+            state = topNotificationState,
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
     }
 
     if (showQuickAddSheet) {
