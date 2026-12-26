@@ -18,6 +18,7 @@ import com.membermanage.app.domain.update.UpdateDownloadState
 import com.membermanage.app.domain.update.UpdatePreferencesState
 import com.membermanage.app.ui.ai.AiBillDraft
 import com.membermanage.app.ui.ai.AiChatMessage
+import com.membermanage.app.ui.ai.AiDraftCalculator
 import com.membermanage.app.ui.ai.AiDraftKind
 import com.membermanage.app.ui.ai.AiDraftStatus
 import com.membermanage.app.ui.ai.AiDraftValidator
