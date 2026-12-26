@@ -464,9 +464,9 @@ object AiMockEngine {
     }
 
     private fun extractCustomerHint(clause: String): String {
-        val walkInMatch = Regex("""(?:散客|新客|客人)\s*([\u4e00-\u9fa5A-Za-z0-9]{1,6})""").find(clause)
+        val walkInMatch = Regex("""(?:散客|新客|客人)\s*([\u4e00-\u9fa5A-Za-z]{1,4}?)(?=[今昨上下晚中早充玩买花，,\d]|$)""").find(clause)
         if (walkInMatch != null) return walkInMatch.groupValues[1]
-        val leadMatch = Regex("""^(?:给|帮)?([\u4e00-\u9fa5]{2,4})(?:今|昨|晚|下|上|充|玩|买)""").find(clause)
+        val leadMatch = Regex("""^(?:给|帮)?([\u4e00-\u9fa5]{1,4}?)(?=[今昨上下晚中早充玩买花，,\d])""").find(clause)
         if (leadMatch != null) return leadMatch.groupValues[1]
         return "待确认新散客"
     }
