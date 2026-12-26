@@ -17,9 +17,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCard
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.PersonAdd
@@ -100,6 +103,7 @@ import com.membermanage.app.ui.AuthStartupState
 import com.membermanage.app.ui.AuthViewModel
 import com.membermanage.app.ui.WorkspaceViewModel
 import com.membermanage.app.ui.auth.AuthScreen
+import com.membermanage.app.ui.ai.AiAssistantScreen
 import com.membermanage.app.ui.onboarding.WelcomeOnboardingScreen
 import com.membermanage.app.ui.billing.ManualConsumeScreen
 import com.membermanage.app.ui.billing.PlayConsumeScreen
@@ -140,6 +144,7 @@ private object Routes {
     const val GAME_TAGS = "game_tags"
     const val DELETED_TRANSACTIONS = "deleted_transactions"
     const val AUTO_BACKUPS = "auto_backups"
+    const val AI_ASSISTANT = "ai_assistant"
 
     fun playConsume(memberId: Long? = null, editTxId: Long? = null) =
         "play_consume?memberId=${memberId ?: -1L}&editTxId=${editTxId ?: -1L}"
@@ -380,6 +385,10 @@ fun MemberManageRoot(
                         if (tutorialStep == 1) {
                             workspaceViewModel.advanceTutorialTo(2)
                         }
+                    },
+                    onQuickAddLongClick = {
+                        showQuickAddSheet = false
+                        navController.navigate(Routes.AI_ASSISTANT)
                     }
                 )
             }
@@ -858,6 +867,22 @@ fun MemberManageRoot(
                         onNotify = { msg -> workspaceViewModel.notifyUser(msg) }
                     )
                 }
+
+                composable(
+                    route = Routes.AI_ASSISTANT,
+                    enterTransition = { slideInHorizontally(tween(180)) { it / 4 } + fadeIn(tween(150)) },
+                    exitTransition = { slideOutHorizontally(tween(150)) { it / 4 } + fadeOut(tween(120)) }
+                ) {
+                    AiAssistantScreen(
+                        accountDisplayName = account?.displayName.orEmpty(),
+                        members = members,
+                        billingConfigs = billingConfigs,
+                        transactions = transactions,
+                        consumeCounts = consumeCounts,
+                        onBack = { navController.popBackStack() },
+                        onNotify = { msg -> workspaceViewModel.notifyUser(msg) }
+                    )
+                }
             }
         }
     }
@@ -915,6 +940,69 @@ fun MemberManageRoot(
                 val playHighlightMod = if (tutorialStep == 2) {
                     Modifier.border(2.5.dp, Color(0xFF93C5FD), RoundedCornerShape(18.dp))
                 } else Modifier
+
+                // Top featured entry: AI 记账助手
+                Surface(
+                    onClick = {
+                        showQuickAddSheet = false
+                        navController.navigate(Routes.AI_ASSISTANT)
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                    border = BorderStroke(1.dp, PrimaryIndigo.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Surface(
+                                color = PrimaryIndigo,
+                                shape = CircleShape,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = "AI 记账助手",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "一句话记多笔 · 交叉模式 · 查营收（长按 + 可直达）",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "原型",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PrimaryIndigo,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .background(Color.White.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
 
                 // Primary featured action: 游玩计费
                 Box(
@@ -1286,6 +1374,7 @@ private fun QuickActionTile(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FiveSlotBottomDock(
     activeTab: Int,
@@ -1293,7 +1382,8 @@ private fun FiveSlotBottomDock(
     tutorialStep: Int?,
     hasSettingsBadge: Boolean = false,
     onSelectTab: (Int) -> Unit,
-    onQuickAddClick: () -> Unit
+    onQuickAddClick: () -> Unit,
+    onQuickAddLongClick: () -> Unit
 ) {
     val plusRotation by animateFloatAsState(
         targetValue = if (isQuickAddOpen) 45f else 0f,
@@ -1362,10 +1452,11 @@ private fun FiveSlotBottomDock(
                             .shadow(6.dp, CircleShape, ambientColor = PrimaryBlue, spotColor = PrimaryBlue)
                             .clip(CircleShape)
                             .background(Brush.linearGradient(listOf(PrimaryBlue, PrimaryIndigo)))
-                            .clickable(
+                            .combinedClickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
-                                onClick = onQuickAddClick
+                                onClick = onQuickAddClick,
+                                onLongClick = onQuickAddLongClick
                             ),
                         contentAlignment = Alignment.Center
                     ) {
