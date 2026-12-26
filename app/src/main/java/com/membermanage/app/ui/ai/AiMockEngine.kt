@@ -491,11 +491,22 @@ object AiMockEngine {
                 )
             }
         } else {
-            val matchedSubParts = subParts.filter { part ->
-                timeRangeRegex.containsMatchIn(part) ||
-                    parseDurationMinutes(part) != null ||
-                    findExplicitConfigForSlice(part, billingConfigs, configKeywords) != null ||
+            val partsWithTiming = subParts.count {
+                timeRangeRegex.containsMatchIn(it) || parseDurationMinutes(it) != null
+            }
+            val partsWithConfig = subParts.count { part ->
+                findExplicitConfigForSlice(part, billingConfigs, configKeywords) != null ||
                     configKeywords.any { part.contains(it) }
+            }
+            val matchedSubParts = if (partsWithTiming >= 2 || partsWithConfig >= 2) {
+                subParts.filter { part ->
+                    timeRangeRegex.containsMatchIn(part) ||
+                        parseDurationMinutes(part) != null ||
+                        findExplicitConfigForSlice(part, billingConfigs, configKeywords) != null ||
+                        configKeywords.any { part.contains(it) }
+                }
+            } else {
+                emptyList()
             }
 
             if (matchedSubParts.size >= 2) {

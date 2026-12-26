@@ -397,7 +397,7 @@ class AiLlmClient {
             signals.hasExplicitWalkInHint ||
             (pendingFallback?.isCustomerConfirmed == true)
 
-        val paymentModeConfirmed = item.paymentModeProvided ||
+        val paymentModeConfirmed = (item.paymentModeProvided && signals.hasExplicitPaymentMode) ||
             signals.hasExplicitPaymentMode ||
             (pendingFallback?.isPaymentModeConfirmed == true)
 
