@@ -227,22 +227,26 @@ class AiLlmClientTest {
             while (running.get()) {
                 val socket = runCatching { serverSocket.accept() }.getOrNull() ?: break
                 try {
-                    val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-                    var contentLength = 0
+                    val rawIn = socket.getInputStream()
+                    val headerBytes = java.io.ByteArrayOutputStream()
+                    var prev4 = 0
                     while (true) {
-                        val line = reader.readLine() ?: break
-                        if (line.isEmpty()) break
-                        if (line.startsWith("Content-Length:", ignoreCase = true)) {
-                            contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
-                        }
+                        val b = rawIn.read()
+                        if (b == -1) break
+                        headerBytes.write(b)
+                        prev4 = (prev4 shl 8) or (b and 0xFF)
+                        if (prev4 == 0x0D0A0D0A) break // \r\n\r\n
                     }
+                    val headerText = headerBytes.toString(Charsets.US_ASCII.name())
+                    val contentLength = Regex("""Content-Length:\s*(\d+)""", RegexOption.IGNORE_CASE)
+                        .find(headerText)?.groupValues?.get(1)?.toIntOrNull() ?: 0
                     if (contentLength > 0) {
-                        val buf = CharArray(contentLength)
-                        var read = 0
-                        while (read < contentLength) {
-                            val n = reader.read(buf, read, contentLength - read)
+                        var remaining = contentLength
+                        val buf = ByteArray(1024)
+                        while (remaining > 0) {
+                            val n = rawIn.read(buf, 0, minOf(buf.size, remaining))
                             if (n <= 0) break
-                            read += n
+                            remaining -= n
                         }
                     }
 
