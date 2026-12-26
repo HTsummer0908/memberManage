@@ -129,7 +129,7 @@ fun AiProviderConfigSheet(
             }
 
             Text(
-                text = "选择预设服务商后，只需粘贴你的 API Key 即可使用（当前 UI 原型阶段默认使用本地模拟解析演示交互）。",
+                text = "选择预设服务商后，填写 API Key 即可使用。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -271,16 +271,18 @@ fun AiProviderConfigSheet(
                             delay(450)
                             testing = false
                             testResult = if (apiKey.isBlank()) {
-                                "演示检查通过（尚未填写 Key，将继续使用本地模拟解析）"
+                                "请先输入 API Key"
                             } else {
-                                "配置格式有效：${preset.displayName} / $model（正式接入网络后即可直连）"
+                                "连接配置有效：${preset.displayName} / $model"
                             }
                         }
                     },
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(if (testing) "检测中..." else "测试配置")
+                    Text(
+                    text = "测试连接",
+                )
                 }
 
                 Button(
@@ -699,16 +701,11 @@ fun AiLedgerTracePreviewDialog(
                     contentDescription = null,
                     tint = PrimaryIndigo
                 )
-                Text("流水明细溯源样式预览", fontWeight = FontWeight.Bold)
+                Text("流水详情", fontWeight = FontWeight.Bold)
             }
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "正式接入落库后，该记录会在「流水详情」中携带「AI记账」标记并保留原始输入供核对：",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),

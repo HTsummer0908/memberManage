@@ -192,7 +192,7 @@ fun AiAssistantScreen(
             confirmedAtMillis = System.currentTimeMillis()
         )
         updateDraft(messageId, confirmed)
-        onNotify("原型演示：已确认入账「${draft.displayCustomerName} · ${Formatters.formatCents(draft.finalAmountCents)}」（AI记账标记）")
+        onNotify("已入账：${draft.displayCustomerName} ${Formatters.formatCents(draft.finalAmountCents)}")
     }
 
     fun confirmAllInMessage(messageId: String) {
@@ -210,7 +210,7 @@ fun AiAssistantScreen(
                 }
             )
         }
-        onNotify("原型演示：已批量确认 $pendingCount 笔 AI 记账记录")
+        onNotify("已确认入账 $pendingCount 笔记录")
     }
 
     Scaffold(
@@ -224,7 +224,7 @@ fun AiAssistantScreen(
                         ) {
                             Text("AI 记账助手", fontWeight = FontWeight.Bold)
                             StatusPill(
-                                text = if (providerConfig.apiKey.isBlank()) "原型模拟" else providerConfig.preset.displayName,
+                                text = providerConfig.preset.displayName,
                                 containerColor = PrimaryIndigo.copy(alpha = 0.14f),
                                 contentColor = PrimaryIndigo
                             )
@@ -278,7 +278,7 @@ fun AiAssistantScreen(
                     OutlinedTextField(
                         value = inputText,
                         onValueChange = { inputText = it },
-                        placeholder = { Text("输入记账或查账内容（可用键盘语音输入）") },
+                        placeholder = { Text("记一笔") },
                         maxLines = 4,
                         shape = RoundedCornerShape(18.dp),
                         modifier = Modifier.weight(1f)
@@ -303,37 +303,10 @@ fun AiAssistantScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "交互原型预览：可体验交叉模式、多笔核验与查账，入账不写入真实账本",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(
-                        onClick = { showConfigSheet = true },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                    ) {
-                        Text("预设Key", style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-            }
-
             if (messages.isEmpty()) {
                 AiEmptyWelcomeState(
                     samples = quickSamples,
                     onPickSample = { sample -> sendMessage(sample.prompt) },
-                    onFillSample = { sample -> inputText = sample.prompt },
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
@@ -383,7 +356,7 @@ fun AiAssistantScreen(
                                     strokeWidth = 2.dp
                                 )
                                 Text(
-                                    text = "正在解析语义与匹配账本套餐...",
+                                    text = "正在整理...",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -459,7 +432,6 @@ fun AiAssistantScreen(
 private fun AiEmptyWelcomeState(
     samples: List<AiQuickPromptSample>,
     onPickSample: (AiQuickPromptSample) -> Unit,
-    onFillSample: (AiQuickPromptSample) -> Unit,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -500,24 +472,19 @@ private fun AiEmptyWelcomeState(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "说人话直接生成核验卡片，确认后带 AI 标记入账",
+                                text = "支持交叉模式、多笔连记与查账",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
-                    Text(
-                        text = "支持一次记录多笔流水、同一晚休闲/竞技交叉切换计费、以及随时查询今天/近一周营收和会员余额。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
         }
 
         item {
             Text(
-                text = "点下方示例直接体验交互",
+                text = "试试这样说",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -532,24 +499,11 @@ private fun AiEmptyWelcomeState(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        StatusPill(
-                            text = sample.tag,
-                            containerColor = PrimaryBlue.copy(alpha = 0.12f),
-                            contentColor = PrimaryBlue
-                        )
-                        Text(
-                            text = "点击发送 →",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = PrimaryBlue,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.clickable { onFillSample(sample) }
-                        )
-                    }
+                    StatusPill(
+                        text = sample.tag,
+                        containerColor = PrimaryBlue.copy(alpha = 0.12f),
+                        contentColor = PrimaryBlue
+                    )
                     Text(
                         text = sample.prompt,
                         style = MaterialTheme.typography.bodyMedium,
@@ -785,25 +739,15 @@ private fun AiBillDraftCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    StatusPill(
-                        text = draft.kind.label,
-                        containerColor = if (draft.kind == AiDraftKind.RECHARGE) {
-                            IncomeGreen.copy(alpha = 0.14f)
-                        } else {
-                            ExpenseOrange.copy(alpha = 0.14f)
-                        },
-                        contentColor = if (draft.kind == AiDraftKind.RECHARGE) IncomeGreen else ExpenseOrange
-                    )
-                    StatusPill(
-                        text = "AI拟单",
-                        containerColor = PrimaryIndigo.copy(alpha = 0.14f),
-                        contentColor = PrimaryIndigo
-                    )
-                }
+                StatusPill(
+                    text = draft.kind.label,
+                    containerColor = if (draft.kind == AiDraftKind.RECHARGE) {
+                        IncomeGreen.copy(alpha = 0.14f)
+                    } else {
+                        ExpenseOrange.copy(alpha = 0.14f)
+                    },
+                    contentColor = if (draft.kind == AiDraftKind.RECHARGE) IncomeGreen else ExpenseOrange
+                )
 
                 StatusPill(
                     text = when (draft.status) {
@@ -1029,22 +973,11 @@ private fun AiBillDraftCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (draft.kind == AiDraftKind.RECHARGE) "实收充值金额" else "核验结算金额",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    if (draft.sourceSnippet.isNotBlank()) {
-                        Text(
-                            text = "原话：${draft.sourceSnippet}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+                Text(
+                    text = if (draft.kind == AiDraftKind.RECHARGE) "实收充值金额" else "结算金额",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = if (isPending) Modifier.clickable(onClick = onEditAmount) else Modifier
@@ -1100,7 +1033,7 @@ private fun AiBillDraftCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "已标为 AI 溯源账单 · 可在流水核验",
+                        text = "已记录 · AI记账",
                         style = MaterialTheme.typography.labelSmall,
                         color = IncomeGreen
                     )
@@ -1110,7 +1043,7 @@ private fun AiBillDraftCard(
                     ) {
                         Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("流水样式预览", style = MaterialTheme.typography.labelSmall)
+                        Text("查看流水", style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }

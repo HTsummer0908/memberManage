@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCard
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.ReceiptLong
@@ -986,20 +987,16 @@ fun MemberManageRoot(
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
                                 Text(
-                                    text = "一句话记多笔 · 交叉模式 · 查营收（长按 + 可直达）",
+                                    text = "一句话记多笔 · 交叉模式 · 查营收",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                                 )
                             }
                         }
-                        Text(
-                            text = "原型",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = PrimaryIndigo,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .background(Color.White.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = PrimaryIndigo
                         )
                     }
                 }

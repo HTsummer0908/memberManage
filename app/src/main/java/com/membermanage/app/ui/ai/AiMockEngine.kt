@@ -69,13 +69,12 @@ object AiMockEngine {
         val unmatchedCount = drafts.count { !it.isMatchedMember }
         val crossModeCount = drafts.count { it.kind == AiDraftKind.PLAY_CONSUME && it.segments.size > 1 }
         val replyText = buildString {
-            append("已为你识别出 ${drafts.size} 笔待核验记账草稿")
-            if (crossModeCount > 0) append("（含交叉游玩分段计费）")
-            append("。")
+            append("已识别 ${drafts.size} 笔记录")
+            if (crossModeCount > 0) append("（含交叉模式）")
             if (unmatchedCount > 0) {
-                append("\n其中 $unmatchedCount 位客户未在会员库匹配到，可点击客户栏切换已有成员，或直接按临时散客自动建档入账。")
+                append("，其中 $unmatchedCount 位未匹配会员，可点击选人或按临时客入账。")
             } else {
-                append("请核对下方卡片明细后点击确认入账。")
+                append("，请核对后确认入账。")
             }
         }
 
@@ -147,11 +146,10 @@ object AiMockEngine {
         }
 
         val reply = buildString {
-            append("已为你查询本地账本的$periodLabel：")
             if (matchedMember != null) {
-                append("\n• ${matchedMember.name} 当前账户余额 ${Formatters.formatCents(matchedMember.balanceCents)}，累计消费 ${Formatters.formatCents(matchedMember.totalConsumeCents)}。")
+                append("${matchedMember.name} 当前余额 ${Formatters.formatCents(matchedMember.balanceCents)}，累计消费 ${Formatters.formatCents(matchedMember.totalConsumeCents)}。\n")
             }
-            append("\n• 实际现金流入 ${Formatters.formatCents(summary.cashInflowCents)}（充值 ${Formatters.formatCents(summary.rechargeCents)} + 现结 ${Formatters.formatCents(summary.directPayConsumeCents)}），消费总额 ${Formatters.formatCents(summary.totalConsumeCents)}。")
+            append("${periodLabel}：实际现金流入 ${Formatters.formatCents(summary.cashInflowCents)}，消费总额 ${Formatters.formatCents(summary.totalConsumeCents)}。")
         }
 
         return AiChatMessage(
@@ -161,8 +159,7 @@ object AiMockEngine {
             queryCard = AiQuerySummaryCard(
                 title = periodLabel,
                 subtitle = "${Formatters.formatDate(startDate)} ~ ${Formatters.formatDate(now.toLocalDate())}",
-                metrics = metrics,
-                footnote = "数据由本地账本实时统计，未向云端上传完整流水明细"
+                metrics = metrics
             )
         )
     }
@@ -426,7 +423,7 @@ object AiMockEngine {
             ),
             calculatedAmountCents = 0L,
             finalAmountCents = 0L,
-            note = "AI模拟识别（可自由编辑或切换分段）",
+            note = "",
             sourceSnippet = text
         )
         return AiDraftCalculator.recalculatePlayDraft(draft, billingConfigs)
