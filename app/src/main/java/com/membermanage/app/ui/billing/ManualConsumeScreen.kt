@@ -83,6 +83,20 @@ fun ManualConsumeScreen(
     val parsedAmountCents = Formatters.parseYuanToCents(amountInput)
     val amountCents = parsedAmountCents ?: 0L
     val isAmountInvalid = amountInput.isNotBlank() && parsedAmountCents == null
+    val canCombinedPay = selectedMember != null &&
+        amountCents > 0L &&
+        selectedMember.balanceCents > 0L &&
+        amountCents > selectedMember.balanceCents
+
+    LaunchedEffect(canCombinedPay, selectedMember?.balanceCents) {
+        if (!canCombinedPay && paymentMode == PaymentMode.COMBINED) {
+            paymentMode = if ((selectedMember?.balanceCents ?: 0L) <= 0L) {
+                PaymentMode.DIRECT_PAY
+            } else {
+                PaymentMode.BALANCE
+            }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -135,13 +149,31 @@ fun ManualConsumeScreen(
                                 },
                                 onClick = { showMemberSheet = true }
                             )
-                            SegmentedPillBar(
-                                options = listOf("扣会员余额", "当场现结"),
-                                selectedIndex = if (paymentMode == PaymentMode.DIRECT_PAY) 1 else 0,
-                                onSelect = { idx ->
-                                    paymentMode = if (idx == 1) PaymentMode.DIRECT_PAY else PaymentMode.BALANCE
-                                }
-                            )
+                            if (canCombinedPay) {
+                                SegmentedPillBar(
+                                    options = listOf("扣会员余额", "组合支付", "当场现结"),
+                                    selectedIndex = when (paymentMode) {
+                                        PaymentMode.COMBINED -> 1
+                                        PaymentMode.DIRECT_PAY -> 2
+                                        else -> 0
+                                    },
+                                    onSelect = { idx ->
+                                        paymentMode = when (idx) {
+                                            1 -> PaymentMode.COMBINED
+                                            2 -> PaymentMode.DIRECT_PAY
+                                            else -> PaymentMode.BALANCE
+                                        }
+                                    }
+                                )
+                            } else {
+                                SegmentedPillBar(
+                                    options = listOf("扣会员余额", "当场现结"),
+                                    selectedIndex = if (paymentMode == PaymentMode.DIRECT_PAY) 1 else 0,
+                                    onSelect = { idx ->
+                                        paymentMode = if (idx == 1) PaymentMode.DIRECT_PAY else PaymentMode.BALANCE
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -182,6 +214,14 @@ fun ManualConsumeScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = SecondaryTeal
                                 )
+                            } else if (paymentMode == PaymentMode.COMBINED && canCombinedPay) {
+                                val directPart = amountCents - selectedMember.balanceCents
+                                Text(
+                                    text = "组合支付：扣余额 ${Formatters.formatCents(selectedMember.balanceCents)}（余额归零）+ 当场现结 ${Formatters.formatCents(directPart)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SecondaryTeal,
+                                    fontWeight = FontWeight.Medium
+                                )
                             } else {
                                 val afterBalance = selectedMember.balanceCents - amountCents
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -192,6 +232,20 @@ fun ManualConsumeScreen(
                                         fontWeight = FontWeight.Bold,
                                         color = if (afterBalance < 0) ArrearsRed else MaterialTheme.colorScheme.primary
                                     )
+                                }
+                                if (afterBalance < 0L && canCombinedPay) {
+                                    val directPart = amountCents - selectedMember.balanceCents
+                                    TextButton(
+                                        onClick = { paymentMode = PaymentMode.COMBINED },
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = "改用组合支付：扣余额 ${Formatters.formatCents(selectedMember.balanceCents)} + 现结 ${Formatters.formatCents(directPart)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = SecondaryTeal
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -214,6 +268,7 @@ fun ManualConsumeScreen(
                         text = when {
                             isSubmitting -> "正在保存..."
                             canSubmit && paymentMode == PaymentMode.DIRECT_PAY -> "确认现结 ${Formatters.formatCents(amountCents)}"
+                            canSubmit && paymentMode == PaymentMode.COMBINED -> "确认组合支付 ${Formatters.formatCents(amountCents)}"
                             canSubmit -> "确认扣款 ${Formatters.formatCents(amountCents)}"
                             else -> "请输入有效消费金额"
                         },
@@ -247,10 +302,13 @@ fun ManualConsumeScreen(
                     Text(
                         text = if (paymentMode == PaymentMode.DIRECT_PAY) {
                             "结算方式：当场现结（不扣余额）"
+                        } else if (paymentMode == PaymentMode.COMBINED && canCombinedPay) {
+                            val directPart = parsedAmountCents - selectedMember.balanceCents
+                            "结算方式：组合支付（扣余额 ${Formatters.formatCents(selectedMember.balanceCents)} + 现结 ${Formatters.formatCents(directPart)}）"
                         } else {
                             "结算方式：扣会员余额（${Formatters.formatCents(selectedMember.balanceCents)} → ${Formatters.formatCents(afterBalance)}）"
                         },
-                        color = if (paymentMode != PaymentMode.DIRECT_PAY && afterBalance < 0L) ArrearsRed else MaterialTheme.colorScheme.onSurface
+                        color = if (paymentMode == PaymentMode.BALANCE && afterBalance < 0L) ArrearsRed else MaterialTheme.colorScheme.onSurface
                     )
                     if (note.isNotBlank()) {
                         Text("说明：${note.trim()}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

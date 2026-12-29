@@ -120,4 +120,50 @@ class PlayBillPolicyTest {
         // Historical tx balanceAfter shifts by the same delta when later txs exist
         assertEquals(5000L, PlayBillPolicy.calculateAdjustedBalanceAfter(oldTxBalanceAfterCents = 6000L, memberBalanceCents = 8000L, newMemberBalanceCents = 7000L))
     }
+
+    @Test
+    fun `resolveAllocation and calculateAdjustedBalance support combined payment`() {
+        // Balance 30元 < Consume 50元 -> COMBINED (deduct 30元, directPay 20元)
+        val combined = PaymentMode.resolveAllocation(PaymentMode.COMBINED, availableBalanceCents = 3000L, amountCents = 5000L)
+        assertEquals(PaymentMode.COMBINED, combined.actualPaymentMode)
+        assertEquals(3000L, combined.balanceDeductedCents)
+        assertEquals(2000L, combined.directPayCents)
+
+        // Balance 60元 >= Consume 50元 -> falls back to BALANCE
+        val sufficient = PaymentMode.resolveAllocation(PaymentMode.COMBINED, availableBalanceCents = 6000L, amountCents = 5000L)
+        assertEquals(PaymentMode.BALANCE, sufficient.actualPaymentMode)
+        assertEquals(5000L, sufficient.balanceDeductedCents)
+        assertEquals(0L, sufficient.directPayCents)
+
+        // Balance 0元 -> falls back to DIRECT_PAY
+        val empty = PaymentMode.resolveAllocation(PaymentMode.COMBINED, availableBalanceCents = 0L, amountCents = 5000L)
+        assertEquals(PaymentMode.DIRECT_PAY, empty.actualPaymentMode)
+        assertEquals(0L, empty.balanceDeductedCents)
+        assertEquals(5000L, empty.directPayCents)
+
+        // Editing COMBINED (30 balance + 20 direct = 50) to new total 70 -> balance stays 0
+        assertEquals(
+            0L,
+            PlayBillPolicy.calculateAdjustedBalance(
+                memberBalanceCents = 0L,
+                oldPaymentMode = PaymentMode.COMBINED,
+                oldAmountCents = 5000L,
+                newPaymentMode = PaymentMode.COMBINED,
+                newAmountCents = 7000L,
+                oldDirectPayCents = 2000L
+            )
+        )
+        // Editing COMBINED (30 balance + 20 direct = 50) to DIRECT_PAY -> restores 30元 balance
+        assertEquals(
+            3000L,
+            PlayBillPolicy.calculateAdjustedBalance(
+                memberBalanceCents = 0L,
+                oldPaymentMode = PaymentMode.COMBINED,
+                oldAmountCents = 5000L,
+                newPaymentMode = PaymentMode.DIRECT_PAY,
+                newAmountCents = 5000L,
+                oldDirectPayCents = 2000L
+            )
+        )
+    }
 }

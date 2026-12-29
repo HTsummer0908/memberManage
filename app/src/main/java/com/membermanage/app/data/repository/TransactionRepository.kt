@@ -309,11 +309,12 @@ class TransactionRepository(private val db: AppDatabase) {
     ): Long {
         val now = System.currentTimeMillis()
         val txCreatedAt = occurredAtMillis ?: now
-        val newBalance = if (paymentMode == PaymentMode.DIRECT_PAY) {
-            member.balanceCents
-        } else {
-            member.balanceCents - finalAmountCents
-        }
+        val allocation = PaymentMode.resolveAllocation(
+            requestedMode = paymentMode,
+            availableBalanceCents = member.balanceCents,
+            amountCents = finalAmountCents
+        )
+        val newBalance = member.balanceCents - allocation.balanceDeductedCents
         memberDao.update(
             member.copy(
                 balanceCents = newBalance,
@@ -327,8 +328,9 @@ class TransactionRepository(private val db: AppDatabase) {
                 accountId = accountId,
                 memberId = member.id,
                 type = TransactionType.PLAY_CONSUME,
-                paymentMode = paymentMode,
+                paymentMode = allocation.actualPaymentMode,
                 amountCents = finalAmountCents,
+                directPayCents = allocation.directPayCents,
                 balanceAfterCents = newBalance,
                 configName = configName,
                 startTimeMillis = startTimeMillis,
@@ -479,13 +481,17 @@ class TransactionRepository(private val db: AppDatabase) {
         playSegmentsJson: String,
         nowMillis: Long
     ) {
-        val newBalance = PlayBillPolicy.calculateAdjustedBalance(
-            memberBalanceCents = member.balanceCents,
-            oldPaymentMode = oldTx.paymentMode,
-            oldAmountCents = oldTx.amountCents,
-            newPaymentMode = paymentMode,
-            newAmountCents = finalAmountCents
+        val revertedBalance = member.balanceCents + PaymentMode.balanceDeductedCents(
+            paymentMode = oldTx.paymentMode,
+            amountCents = oldTx.amountCents,
+            directPayCents = oldTx.directPayCents
         )
+        val allocation = PaymentMode.resolveAllocation(
+            requestedMode = paymentMode,
+            availableBalanceCents = revertedBalance,
+            amountCents = finalAmountCents
+        )
+        val newBalance = revertedBalance - allocation.balanceDeductedCents
         val newTotalConsume = (member.totalConsumeCents - oldTx.amountCents).coerceAtLeast(0L) + finalAmountCents
         val newTotalPlayMinutes = (member.totalPlayMinutes - oldTx.durationMinutes).coerceAtLeast(0) + billingResult.actualMinutes
         val newBalanceAfter = PlayBillPolicy.calculateAdjustedBalanceAfter(
@@ -504,8 +510,9 @@ class TransactionRepository(private val db: AppDatabase) {
         )
         txDao.update(
             oldTx.copy(
-                paymentMode = paymentMode,
+                paymentMode = allocation.actualPaymentMode,
                 amountCents = finalAmountCents,
+                directPayCents = allocation.directPayCents,
                 balanceAfterCents = newBalanceAfter,
                 configId = configId,
                 configName = configName,
@@ -596,11 +603,12 @@ class TransactionRepository(private val db: AppDatabase) {
     ): Long {
         val now = System.currentTimeMillis()
         val txCreatedAt = occurredAtMillis ?: now
-        val newBalance = if (paymentMode == PaymentMode.DIRECT_PAY) {
-            member.balanceCents
-        } else {
-            member.balanceCents - amountCents
-        }
+        val allocation = PaymentMode.resolveAllocation(
+            requestedMode = paymentMode,
+            availableBalanceCents = member.balanceCents,
+            amountCents = amountCents
+        )
+        val newBalance = member.balanceCents - allocation.balanceDeductedCents
         memberDao.update(
             member.copy(
                 balanceCents = newBalance,
@@ -613,8 +621,9 @@ class TransactionRepository(private val db: AppDatabase) {
                 accountId = accountId,
                 memberId = member.id,
                 type = TransactionType.MANUAL_CONSUME,
-                paymentMode = paymentMode,
+                paymentMode = allocation.actualPaymentMode,
                 amountCents = amountCents,
+                directPayCents = allocation.directPayCents,
                 balanceAfterCents = newBalance,
                 calculatedCents = amountCents,
                 note = note.trim(),
@@ -645,11 +654,11 @@ class TransactionRepository(private val db: AppDatabase) {
                     )
 
                     TransactionType.PLAY_CONSUME, TransactionType.MANUAL_CONSUME -> {
-                        val restoredBalance = if (tx.paymentMode == PaymentMode.DIRECT_PAY) {
-                            member.balanceCents
-                        } else {
-                            member.balanceCents + tx.amountCents
-                        }
+                        val restoredBalance = member.balanceCents + PaymentMode.balanceDeductedCents(
+                            paymentMode = tx.paymentMode,
+                            amountCents = tx.amountCents,
+                            directPayCents = tx.directPayCents
+                        )
                         member.copy(
                             balanceCents = restoredBalance,
                             totalConsumeCents = (member.totalConsumeCents - tx.amountCents).coerceAtLeast(0L),

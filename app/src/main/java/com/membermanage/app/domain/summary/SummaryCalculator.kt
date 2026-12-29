@@ -200,11 +200,12 @@ object SummaryCalculator {
                     totalPlayMinutes += tx.durationMinutes
                     acc.consumeCents += tx.amountCents
                     acc.playMinutes += tx.durationMinutes
-                    if (tx.paymentMode == PaymentMode.DIRECT_PAY) {
-                        directPayConsumeCents += tx.amountCents
+                    val directPaid = PaymentMode.directPaidCents(tx.paymentMode, tx.amountCents, tx.directPayCents)
+                    val balancePaid = PaymentMode.balanceDeductedCents(tx.paymentMode, tx.amountCents, tx.directPayCents)
+                    directPayConsumeCents += directPaid
+                    balanceConsumeCents += balancePaid
+                    if (directPaid > 0L) {
                         directPayCount++
-                    } else {
-                        balanceConsumeCents += tx.amountCents
                     }
                 }
 
@@ -212,11 +213,12 @@ object SummaryCalculator {
                     manualConsumeCents += tx.amountCents
                     manualConsumeCount++
                     acc.consumeCents += tx.amountCents
-                    if (tx.paymentMode == PaymentMode.DIRECT_PAY) {
-                        directPayConsumeCents += tx.amountCents
+                    val directPaid = PaymentMode.directPaidCents(tx.paymentMode, tx.amountCents, tx.directPayCents)
+                    val balancePaid = PaymentMode.balanceDeductedCents(tx.paymentMode, tx.amountCents, tx.directPayCents)
+                    directPayConsumeCents += directPaid
+                    balanceConsumeCents += balancePaid
+                    if (directPaid > 0L) {
                         directPayCount++
-                    } else {
-                        balanceConsumeCents += tx.amountCents
                     }
                 }
             }

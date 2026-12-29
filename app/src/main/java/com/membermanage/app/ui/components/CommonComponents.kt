@@ -335,6 +335,12 @@ fun TransactionCard(
                         containerColor = SecondaryTeal.copy(alpha = 0.14f),
                         contentColor = SecondaryTeal
                     )
+                } else if (tx.paymentMode == PaymentMode.COMBINED && tx.type != TransactionType.RECHARGE) {
+                    StatusPill(
+                        text = "组合 现${Formatters.formatCents(tx.directPayCents)}",
+                        containerColor = SecondaryTeal.copy(alpha = 0.14f),
+                        contentColor = SecondaryTeal
+                    )
                 } else {
                     Text(
                         text = "余 ${Formatters.formatCents(tx.balanceAfterCents)}",

@@ -252,7 +252,8 @@ fun QuickExtendDialog(
                 oldPaymentMode = tx.paymentMode,
                 oldAmountCents = tx.amountCents,
                 newPaymentMode = tx.paymentMode,
-                newAmountCents = finalAmount
+                newAmountCents = finalAmount,
+                oldDirectPayCents = tx.directPayCents
             )
         }
 
@@ -297,6 +298,16 @@ fun QuickExtendDialog(
                     if (tx.paymentMode == PaymentMode.DIRECT_PAY) {
                         Text(
                             text = "结算方式：当场现结（不扣余额）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SecondaryTeal
+                        )
+                    } else if (tx.paymentMode == PaymentMode.COMBINED && member != null) {
+                        val reverted = member.balanceCents + PaymentMode.balanceDeductedCents(
+                            tx.paymentMode, tx.amountCents, tx.directPayCents
+                        )
+                        val alloc = PaymentMode.resolveAllocation(PaymentMode.COMBINED, reverted, finalAmount)
+                        Text(
+                            text = "组合支付：扣余额 ${Formatters.formatCents(alloc.balanceDeductedCents)} + 现结 ${Formatters.formatCents(alloc.directPayCents)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = SecondaryTeal
                         )

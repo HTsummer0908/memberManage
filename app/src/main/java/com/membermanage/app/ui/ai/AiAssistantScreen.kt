@@ -25,6 +25,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -60,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -284,6 +288,7 @@ fun AiAssistantScreen(
                         } else {
                             AiAssistantBubbleGroup(
                                 message = msg,
+                                members = members,
                                 billingConfigs = billingConfigs,
                                 onConfirmDraft = { draft -> onConfirmDraft(msg.id, draft) },
                                 onDismissDraft = { draft ->
@@ -549,6 +554,12 @@ private fun AiEmptyWelcomeState(
 
 @Composable
 private fun AiUserBubble(text: String) {
+    val selectionColors = remember {
+        TextSelectionColors(
+            handleColor = Color.White,
+            backgroundColor = Color.White.copy(alpha = 0.35f)
+        )
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.End
@@ -558,12 +569,16 @@ private fun AiUserBubble(text: String) {
             shape = RoundedCornerShape(topStart = 18.dp, topEnd = 4.dp, bottomStart = 18.dp, bottomEnd = 18.dp),
             modifier = Modifier.widthIn(max = 300.dp)
         ) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.White,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-            )
+            CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
+                SelectionContainer {
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -571,6 +586,7 @@ private fun AiUserBubble(text: String) {
 @Composable
 private fun AiAssistantBubbleGroup(
     message: AiChatMessage,
+    members: List<MemberEntity>,
     billingConfigs: List<BillingConfigWithRules>,
     onConfirmDraft: (AiBillDraft) -> Unit,
     onDismissDraft: (AiBillDraft) -> Unit,
@@ -616,12 +632,14 @@ private fun AiAssistantBubbleGroup(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier.weight(1f)
             ) {
-                Text(
-                    text = message.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                )
+                SelectionContainer {
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
+                }
             }
         }
 
@@ -632,6 +650,7 @@ private fun AiAssistantBubbleGroup(
         message.drafts.forEach { draft ->
             AiBillDraftCard(
                 draft = draft,
+                members = members,
                 billingConfigs = billingConfigs,
                 onConfirm = { onConfirmDraft(draft) },
                 onDismiss = { onDismissDraft(draft) },
@@ -666,10 +685,11 @@ private fun AiAssistantBubbleGroup(
 @Composable
 private fun AiQueryResultCard(card: AiQuerySummaryCard) {
     LedgerCard {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        SelectionContainer {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -729,6 +749,7 @@ private fun AiQueryResultCard(card: AiQuerySummaryCard) {
                 )
             }
         }
+        }
     }
 }
 
@@ -736,6 +757,7 @@ private fun AiQueryResultCard(card: AiQuerySummaryCard) {
 @Composable
 private fun AiBillDraftCard(
     draft: AiBillDraft,
+    members: List<MemberEntity>,
     billingConfigs: List<BillingConfigWithRules>,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
@@ -1258,6 +1280,22 @@ private fun AiBillDraftCard(
             if (displayDraft.kind != AiDraftKind.RECHARGE) {
                 if (isPending) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val matchedMember = displayDraft.matchedMemberId?.let { mId ->
+                            members.firstOrNull { it.id == mId }
+                        }
+                        val canCombined = displayDraft.isMatchedMember &&
+                            matchedMember != null &&
+                            matchedMember.balanceCents > 0L &&
+                            displayDraft.finalAmountCents > matchedMember.balanceCents
+                        val modeLabel = when (displayDraft.paymentMode) {
+                            PaymentMode.DIRECT_PAY -> "当场现结"
+                            PaymentMode.COMBINED -> if (canCombined) {
+                                "组合(余${Formatters.formatCents(matchedMember!!.balanceCents)}+现${Formatters.formatCents(displayDraft.finalAmountCents - matchedMember.balanceCents)})"
+                            } else {
+                                "组合支付"
+                            }
+                            else -> "扣余额"
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1270,7 +1308,7 @@ private fun AiBillDraftCard(
                             )
                             Text(
                                 text = if (displayDraft.isPaymentModeConfirmed) {
-                                    "已确认 · ${if (displayDraft.paymentMode == PaymentMode.DIRECT_PAY) "当场现结" else "扣余额"}"
+                                    "已确认 · $modeLabel"
                                 } else {
                                     "请点选确认"
                                 },
@@ -1279,13 +1317,33 @@ private fun AiBillDraftCard(
                                 color = if (displayDraft.isPaymentModeConfirmed) SecondaryTeal else softWarnTint
                             )
                         }
-                        SegmentedPillBar(
-                            options = listOf("扣余额", "当场现结"),
-                            selectedIndex = if (displayDraft.paymentMode == PaymentMode.DIRECT_PAY) 1 else 0,
-                            onSelect = { idx ->
-                                onTogglePaymentMode(if (idx == 1) PaymentMode.DIRECT_PAY else PaymentMode.BALANCE)
-                            }
-                        )
+                        if (canCombined) {
+                            SegmentedPillBar(
+                                options = listOf("扣余额", "组合支付", "当场现结"),
+                                selectedIndex = when (displayDraft.paymentMode) {
+                                    PaymentMode.COMBINED -> 1
+                                    PaymentMode.DIRECT_PAY -> 2
+                                    else -> 0
+                                },
+                                onSelect = { idx ->
+                                    onTogglePaymentMode(
+                                        when (idx) {
+                                            1 -> PaymentMode.COMBINED
+                                            2 -> PaymentMode.DIRECT_PAY
+                                            else -> PaymentMode.BALANCE
+                                        }
+                                    )
+                                }
+                            )
+                        } else {
+                            SegmentedPillBar(
+                                options = listOf("扣余额", "当场现结"),
+                                selectedIndex = if (displayDraft.paymentMode == PaymentMode.DIRECT_PAY) 1 else 0,
+                                onSelect = { idx ->
+                                    onTogglePaymentMode(if (idx == 1) PaymentMode.DIRECT_PAY else PaymentMode.BALANCE)
+                                }
+                            )
+                        }
                     }
                 } else {
                     Row(
@@ -1299,7 +1357,11 @@ private fun AiBillDraftCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         StatusPill(
-                            text = if (displayDraft.paymentMode == PaymentMode.DIRECT_PAY) "当场现结" else "扣余额",
+                            text = when (displayDraft.paymentMode) {
+                                PaymentMode.DIRECT_PAY -> "当场现结"
+                                PaymentMode.COMBINED -> "组合支付"
+                                else -> "扣余额"
+                            },
                             containerColor = SecondaryTeal.copy(alpha = 0.14f),
                             contentColor = SecondaryTeal
                         )

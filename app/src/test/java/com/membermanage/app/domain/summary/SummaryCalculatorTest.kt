@@ -365,4 +365,46 @@ class SummaryCalculatorTest {
         val counts = SummaryCalculator.consumeCountsByMember(txs)
         assertEquals(1, counts[1L])
     }
+
+    @Test
+    fun `combined payment splits balance and direct pay in summary`() {
+        val txs = listOf(
+            TransactionWithMember(
+                transaction = TransactionEntity(
+                    id = 30L,
+                    accountId = 1L,
+                    memberId = 1L,
+                    type = TransactionType.PLAY_CONSUME,
+                    paymentMode = PaymentMode.COMBINED,
+                    amountCents = 5000L,
+                    directPayCents = 2000L,
+                    balanceAfterCents = 0L,
+                    durationMinutes = 90,
+                    createdAt = 1000L
+                ),
+                memberName = "张三"
+            ),
+            TransactionWithMember(
+                transaction = TransactionEntity(
+                    id = 31L,
+                    accountId = 1L,
+                    memberId = 1L,
+                    type = TransactionType.MANUAL_CONSUME,
+                    paymentMode = PaymentMode.COMBINED,
+                    amountCents = 1500L,
+                    directPayCents = 500L,
+                    balanceAfterCents = 0L,
+                    createdAt = 2000L
+                ),
+                memberName = "张三"
+            )
+        )
+
+        val range = SummaryCalculator.calculateTimeRange(txs, null, null)
+        assertEquals(6500L, range.totalConsumeCents)
+        assertEquals(4000L, range.balanceConsumeCents)
+        assertEquals(2500L, range.directPayConsumeCents)
+        assertEquals(2, range.directPayCount)
+        assertEquals(2500L, range.cashInflowCents)
+    }
 }

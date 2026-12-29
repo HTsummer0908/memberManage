@@ -22,6 +22,57 @@ object CustomerType {
 object PaymentMode {
     const val BALANCE = "BALANCE"
     const val DIRECT_PAY = "DIRECT_PAY"
+    const val COMBINED = "COMBINED"
+
+    fun balanceDeductedCents(
+        paymentMode: String,
+        amountCents: Long,
+        directPayCents: Long = 0L
+    ): Long {
+        val safeAmount = amountCents.coerceAtLeast(0L)
+        return when (paymentMode) {
+            DIRECT_PAY -> 0L
+            COMBINED -> (safeAmount - directPayCents.coerceIn(0L, safeAmount)).coerceAtLeast(0L)
+            else -> safeAmount
+        }
+    }
+
+    fun directPaidCents(
+        paymentMode: String,
+        amountCents: Long,
+        directPayCents: Long = 0L
+    ): Long {
+        val safeAmount = amountCents.coerceAtLeast(0L)
+        return when (paymentMode) {
+            DIRECT_PAY -> safeAmount
+            COMBINED -> directPayCents.coerceIn(0L, safeAmount)
+            else -> 0L
+        }
+    }
+
+    data class PaymentAllocation(
+        val actualPaymentMode: String,
+        val balanceDeductedCents: Long,
+        val directPayCents: Long
+    )
+
+    fun resolveAllocation(
+        requestedMode: String,
+        availableBalanceCents: Long,
+        amountCents: Long
+    ): PaymentAllocation {
+        val safeAmount = amountCents.coerceAtLeast(0L)
+        return when (requestedMode) {
+            DIRECT_PAY -> PaymentAllocation(DIRECT_PAY, 0L, safeAmount)
+            COMBINED -> when {
+                safeAmount == 0L -> PaymentAllocation(BALANCE, 0L, 0L)
+                availableBalanceCents <= 0L -> PaymentAllocation(DIRECT_PAY, 0L, safeAmount)
+                availableBalanceCents >= safeAmount -> PaymentAllocation(BALANCE, safeAmount, 0L)
+                else -> PaymentAllocation(COMBINED, availableBalanceCents, safeAmount - availableBalanceCents)
+            }
+            else -> PaymentAllocation(BALANCE, safeAmount, 0L)
+        }
+    }
 }
 
 object EntrySource {
@@ -164,6 +215,7 @@ data class TransactionEntity(
     val type: String,
     @ColumnInfo(name = "payment_mode") val paymentMode: String = PaymentMode.BALANCE,
     @ColumnInfo(name = "amount_cents") val amountCents: Long,
+    @ColumnInfo(name = "direct_pay_cents") val directPayCents: Long = 0L,
     @ColumnInfo(name = "gift_cents") val giftCents: Long = 0L,
     @ColumnInfo(name = "balance_after_cents") val balanceAfterCents: Long,
     @ColumnInfo(name = "config_name") val configName: String = "",

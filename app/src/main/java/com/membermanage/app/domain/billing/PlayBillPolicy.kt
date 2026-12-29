@@ -98,18 +98,20 @@ object PlayBillPolicy {
         oldPaymentMode: String,
         oldAmountCents: Long,
         newPaymentMode: String,
-        newAmountCents: Long
+        newAmountCents: Long,
+        oldDirectPayCents: Long = 0L
     ): Long {
-        val reverted = if (oldPaymentMode == PaymentMode.DIRECT_PAY) {
-            memberBalanceCents
-        } else {
-            memberBalanceCents + oldAmountCents
-        }
-        return if (newPaymentMode == PaymentMode.DIRECT_PAY) {
-            reverted
-        } else {
-            reverted - newAmountCents
-        }
+        val reverted = memberBalanceCents + PaymentMode.balanceDeductedCents(
+            paymentMode = oldPaymentMode,
+            amountCents = oldAmountCents,
+            directPayCents = oldDirectPayCents
+        )
+        val allocation = PaymentMode.resolveAllocation(
+            requestedMode = newPaymentMode,
+            availableBalanceCents = reverted,
+            amountCents = newAmountCents
+        )
+        return reverted - allocation.balanceDeductedCents
     }
 
     fun calculateAdjustedBalanceAfter(
