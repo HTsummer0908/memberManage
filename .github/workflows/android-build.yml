@@ -165,6 +165,38 @@ jobs:
             gh release create "$TAG" "$ASSET_NAME" "latest.json" --target "${{ github.sha }}" --title "MemberManage $TAG" --notes-file notes.md
           fi
 
+      - name: Sync Release to Mirror Server
+        if: ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && env.ANDROID_KEYSTORE_PATH != ''
+        shell: bash
+        env:
+          DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+        run: |
+          if [ ! -f "latest.json" ]; then
+            echo "No new release manifest generated in this run; skipping mirror sync."
+            exit 0
+          fi
+          if [ -z "$DEPLOY_TOKEN" ]; then
+            echo "DEPLOY_TOKEN secret not set; skipping mirror sync."
+            exit 0
+          fi
+          source release_env.sh
+          ASSET_NAME="MemberManage-v${VERSION_NAME}-release.apk"
+          APK_SHA256=$(sha256sum "$ASSET_NAME" | awk '{print $1}')
+          JSON_SHA256=$(sha256sum "latest.json" | awk '{print $1}')
+
+          # Upload APK first so latest.json never points to an unready APK
+          curl -fsSL -X PUT \
+            -H "Authorization: Bearer ${DEPLOY_TOKEN}" \
+            -H "X-Sha256: ${APK_SHA256}" \
+            --data-binary "@${ASSET_NAME}" \
+            "https://site.hatee.online/member-manage-upload/${ASSET_NAME}"
+
+          curl -fsSL -X PUT \
+            -H "Authorization: Bearer ${DEPLOY_TOKEN}" \
+            -H "X-Sha256: ${JSON_SHA256}" \
+            --data-binary "@latest.json" \
+            "https://site.hatee.online/member-manage-upload/latest.json"
+
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
